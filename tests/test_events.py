@@ -84,6 +84,6 @@ def test_framework_reads_event_file_and_blocks_when_stale(tmp_path):
     strat.framework_params = {"event_file": str(f), "event_file_required": True}
     assert strat._in_event_window(pd.Timestamp("2026-10-28T17:00:00Z"))
     assert not strat._in_event_window(pd.Timestamp("2026-10-27T12:00:00Z"))
-    assert not strat._event_calendar_stale()
+    assert not strat._event_calendar_stale(NOW)                       # v2.16：用测试的固定时间（不随运行日期过期）
     os.utime(f, (0, 0))
-    assert strat._event_calendar_stale()
+    assert strat._event_calendar_stale(NOW)

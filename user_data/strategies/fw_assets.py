@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from fnmatch import fnmatchcase
 from datetime import datetime, timedelta, timezone
 
@@ -63,7 +64,43 @@ CLASS_DEFAULTS = {
     "event_after_min": 60,
     "flat_before_event": True,
     "params": {},
+    # v2.18：自动归类。auto_tradfi = true 时，交易所标为 TradFi（见 TRADFI_MARKERS）、又不在排除名单里的交易对自动归到这个类别
+    # （全市场白名单会带进几百个股票合约，逐个写 pairs 不现实）。只能有一个类别打开它。
+    "auto_tradfi": False,
+    "exclude_defaults": True,          # 用 DEFAULT_TRADFI_EXCLUDE（商品、外汇、非美股、海外指数、未上市公司）
+    "exclude": [],                     # 追加的排除代码（正则，整段匹配，不区分大小写；按 symbol_aliases 匹配，XYZ-TSLA 也比 TSLA）
 }
+
+# 不按 NYSE 日历交易、不该自动归到 us_equity 的 TradFi 代码（示例值 / 模型推断：按 2026-11-21 ~ 12-03 读到的 OKX、Hyperliquid xyz 合约
+# 与 freqtrade 自带的 Binance 档位表整理；交易所不提供“上市地 / 交易时段”字段，新上的非美股合约要你自己加进 exclude）。
+# 被排除的 TradFi 合约不属于任何类别：框架照旧拒绝入场（fail-closed），全市场配置也把它们写进了 pair_blacklist。
+DEFAULT_TRADFI_EXCLUDE = (
+    # 商品（贵金属、能源、工业金属、算力租赁价格）与代币化黄金
+    "XAU", "XAUT", "PAXG", "XAG", "XPT", "XPD", "XCU", "BZ", "CL", "HO", "NG", "NATGAS", "BRENTOIL", "GOLD", "GOLDJM",
+    "SILVER", "COPPER", "PLATINUM", "PALLADIUM", "H100", "B200",
+    # 外汇与美元指数
+    "JPY", "EUR", "GBP", "EURUSD", "GBPUSD", "USDJPY", "USDBRL", "DXY",
+    # 非美国交易时段的指数
+    "KR200", "JP225", "NIFTY", "HSI",
+    # 港股 / A 股（含港元计价与港股杠杆产品）
+    "TENCENT", "TENCENTHKD", "XIAOMI", "XIAOMIHKD", "MEITUAN", "KUAISHOU", "POPMART", "WUXIBIO", "ZHONGJI", "ZHIPU",
+    "ZHIPUHKD", "MINIMAX", "MINIMAXHKD", "GIGADEV", "GIGADEVICE", "CXMT", "CAMBRICON", "SMIC", "BYD", "LENOVOHKD",
+    "KBHKD", "SHEINHKD", "CSOPSAMSUNG2L", "CSOPSKHYNIX2L", "CSOPSK2LHKD", "CSOPSS2LHKD",
+    # 韩股
+    "SAMSUNG", "SAMSUNGEM", "SMSN", "SKHYNIX", "SKHX", "SKHY", "HYUNDAI", "KIA", "NAVER", "KAKAO", "KBFG", "HANMI",
+    "LGELECTRONICS", "LGENERGY", "SSBIOLOGICS", "DOOSBOT", "DOOSENER", "ELICE",
+    # 日股
+    "KIOXIA", "SOFTBANK", "MURATA", "ADVANTEST", "FASTRETAILING", "JPMUFG", "JPSONY", "LASERTEC", "SUMIELEC",
+    "TAIYOYUDEN", "TOKYOEL", "TOYOTA",
+    # 台股
+    "MEDIATEK", "HONHAI", "NANYA", "TWASX", "TWDELTA", "TWTSM", "TWUMC", "WALSIN", "WINBOND", "YAGEO",
+    # 印度股
+    "RELIANCE", "JIO", "BHARTIARTL", "HDFCBANK", "HINDUNILVR", "ICICIBANK", "ITC", "LT", "SBIN", "TCS",
+    # 未上市公司（没有交易所交易时段）
+    "ANTHROPIC", "ANT", "ANTD", "ANTO", "OPENAI", "SPCX", "MOONSHOT", "SHEIN", "UNITREE", "POLYMARKET",
+    # 本次无法确认上市地的代码（保守排除，确认是美股后可以从这里删掉）
+    "NCLD", "PURRDAT", "KSTR", "ZCSH", "ECHO", "JMKE",
+)
 
 # 交易所把股票 / 商品等标成 TradFi 时用的原始字段（ccxt market["info"]）与取值。写法是通配模式（fnmatch，不区分大小写），
 # 以 "!" 开头表示“字段存在且不匹配”。可以用配置 fw_tradfi_markers 整个替换。
@@ -72,11 +109,13 @@ CLASS_DEFAULTS = {
 #   - Hyperliquid：HIP-3（第三方部署的永续市场，例如 xyz 的 XYZ-TSLA/USDC:USDC）带 hip3 = true（已核验）；HIP-3 里也可能有加密货币，
 #     一律要求声明（它们的预言机、保证金和休市规则由部署方决定）；
 #   - Binance：contractType 含 TRADIFI（据二手资料为 TRADIFI_PERPETUAL，来源方观点；本环境访问 Binance API 返回 451，未直接核验）；
+#   - Bitget：isRwa = YES（已核验：AAPL 为 YES、BTC 为 NO）；
 #   - underlyingType 为 EQUITY / STOCK / COMMODITY / TRADFI：模型推断的兜底。
 TRADFI_MARKERS = {
     "instCategory": ("!1",),
     "hip3": ("TRUE",),
     "contractType": ("*TRADIFI*",),
+    "isRwa": ("YES",),                       # Bitget：股票等 RWA 合约 isRwa = "YES"（已核验，2026-12-03）
     "underlyingType": ("EQUITY", "STOCK", "COMMODITY", "TRADFI"),
 }
 
@@ -129,8 +168,35 @@ def parse_classes(config: dict) -> dict:
             if p in owner:
                 raise ValueError(f"交易对 {p} 同时属于资产类别 {owner[p]} 和 {name}")
             owner[p] = name
+        for pat in full["exclude"]:
+            re.compile(str(pat))                                  # 无效正则直接报错
         out[name] = full
+    auto = [n for n, c in out.items() if c["auto_tradfi"]]
+    if len(auto) > 1:
+        raise ValueError(f"只能有一个资产类别打开 auto_tradfi，现在是 {auto}")
     return out
+
+
+def excluded(cls: dict, pair: str) -> bool:
+    """这个交易对在类别的排除名单里（默认名单 + 追加的正则）。"""
+    names = symbol_aliases(pair)
+    if cls.get("exclude_defaults", True) and names & set(DEFAULT_TRADFI_EXCLUDE):
+        return True
+    return any(re.fullmatch(str(p), n, re.IGNORECASE) for p in cls.get("exclude") or [] for n in names)
+
+
+def auto_class(classes: dict, pair: str, market: dict | None, markers: dict | None = None) -> str | None:
+    """auto_tradfi：交易所标为 TradFi、又不在排除名单里 → 打开 auto_tradfi 的那个类别；否则 None。"""
+    for name, c in classes.items():
+        if c["auto_tradfi"] and is_tradfi_market(market, markers) and not excluded(c, pair):
+            return name
+    return None
+
+
+def blacklist_patterns(exclude=DEFAULT_TRADFI_EXCLUDE, prefixes=("",)) -> list[str]:
+    """把排除名单写成 freqtrade pair_blacklist 的正则（全市场配置用：被排除的 TradFi 合约不进白名单）。"""
+    body = "|".join(sorted(exclude))
+    return [f"{p}({body})/.*" for p in prefixes]
 
 
 def is_tradfi_market(market: dict | None, markers: dict | None = None) -> bool:

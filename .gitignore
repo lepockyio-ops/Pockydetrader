@@ -26,3 +26,4 @@ research/results/trades/
 
 # 研究脚本的数据校验和缓存（程序生成）
 research/.data_sha256_cache.json
+user_data/pairs/

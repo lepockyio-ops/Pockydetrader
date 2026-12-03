@@ -111,7 +111,7 @@ v2.8 同时加了上限 50%（样本内至少一半），并按回测时间段�
 | --- | --- |
 | 1 信号周期 | `timeframe`、`startup_candle_count` |
 | 3 市场状态筛选 | `populate_indicators()`（背景周期用 `@informative("1d")`） |
-| 4 入场信号 | `populate_entry_trend()`：`enter_long = 1` 或 `enter_short = 1`；`fw_entry_cap` = 最差可接受的入场价（多单上限、空单下限） |
+| 4 入场信号 | `populate_entry_trend()`：`enter_long = 1` 或 `enter_short = 1`；`fw_entry_cap` = 最差可接受的入场价（多单上限、空单下限）；可选 `fw_entry_price` = 挂单价（v2.19）；可选 `fw_entry_mode` = 这一笔的下单方式 taker / maker / limit（v2.20，配置 `fw_entry.mode = auto` 时生效；没写时有挂单价就挂 limit，否则直接成交） |
 | 5 止损 | `populate_entry_trend()`：`fw_stop` = 绝对止损价（多单在入场价下方、空单在上方）；护栏参数在 `framework_params` |
 | 6 仓位与风险 | `framework_params`（覆盖 `framework_base.FW_DEFAULTS`） |
 | 7 止盈与离场 | `take_profit_legs()`、`strategy_exit()`、`populate_exit_trend()` |

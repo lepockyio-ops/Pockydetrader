@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 策略留空 v2.15）
+# 交易框架模板手册（freqtrade · 策略留空 v2.20）
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -72,7 +72,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 
 | 情况 | 框架行为 |
 |---|---|
-| 入场限价单 3 分钟未成交 | freqtrade 撤单（`unfilledtimeout`） |
+| 入场单未成交 | 直接成交单 3 分钟、挂单 60 分钟（`fw_entry.taker_wait_min` / `max_wait_min`，示例值）由框架撤单；freqtrade 的 `unfilledtimeout.entry`（60 分钟）是硬上限（v2.20） |
 | 入场单部分成交 | 立即撤掉剩余部分（`check_entry_timeout`），已成交部分在下一轮循环（约 5 秒）绑定止损并挂到交易所 |
 | 部分成交但撤单没完成（**部分修复**） | 已成交部分低于最小下单额时 freqtrade 拒绝撤单，单子一直挂着，已成交部分没有止损也不能下离场单。框架拒绝一切新开仓；`bot_loop_start` 每轮检查（不受 3 分钟超时分支影响，首次发现时间存数据库），60 秒（示例值）后记 ERROR；监控进程从 `/status` 发 critical 告警 `entry_partial_stuck`；需要你在交易所手动处理 |
 | 价格已穿过止损、引擎还没采用这个止损（首次绑定前已跌破、重启恢复、成交确认延迟） | 立即市价离场，原因 `fw_stop_crossed`，记 ERROR；离场失败时每轮重试；监控按 critical 告警 |
@@ -107,6 +107,11 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.0 | 改为策略留空的框架模板 |
 | v2.2 | 研究前端：想法登记、因子库、统计检验；加入 HYPE 与跨币种比较 |
 | v2.3–v2.5 | 新闻事件守卫（BlockBeats + Odaily，规则只看正文） |
+| v2.20 | 入场方式默认 auto：三种都开放，策略在信号行写 `fw_entry_mode` 逐个选（没写时有挂单价就挂 limit，否则直接成交）；配置仍可锁定一种；`unfilledtimeout.entry` 改为 60 分钟硬上限，直接成交单 3 分钟由框架撤单；auto 下只用直接成交的策略可写理由豁免 `fillthru`；核对了阶段挂单止盈止损的可行范围（未实现） |
+| v2.19 | 挂单入场：配置 `fw_entry.mode` = taker（默认，行为不变）/ maker（同侧最优价）/ limit（策略的 `fw_entry_price`）；挂单期间按等待时间、止损先穿、反向信号、入场闸门撤单；定仓与止损护栏按挂单价；post-only 用 freqtrade 的 `order_time_in_force`；研究压力方案 `fillthru` 在挂单模式下自动必需；`s03ft doctor` 检查设置一致性 |
+| v2.18 | 模拟配置与官方模拟盘配置开放所在交易所的全部永续：freqtrade 动态列表（模拟配置加流动性过滤：成交额、上线天数、价差，示例值）；`us_equity.auto_tradfi` 按交易所元数据自动归类股票合约，默认排除商品、外汇、非美股、未上市公司（`DEFAULT_TRADFI_EXCLUDE` + `pair_blacklist`）；TradFi 识别补上 Bitget `isRwa`；`s03ft sim pairs` 存固定列表供回测与下载数据（有幸存者偏差）；实盘模板 config.json 不变 |
+| v2.17 | 官方模拟盘增加 Bybit（原生 demo_trading）、Bitget（同域名 + PAPTRADING 头）、OKX（同域名 + x-simulated-trading 头）、Gate（新测试网域名 api-testnet.gateapi.io，旧域名不允许）；守卫按交易所规则核对主机、ccxt 选项与请求头；OKX、Bitget 凭据含 Passphrase |
+| v2.16 | 交易所官方模拟盘：Binance Demo Trading 与 Hyperliquid testnet 两套配置（`dry_run = false`、标 `fw_testnet_only`、单独数据库、关闭 WebSocket）；凭据只放权限 600 的 env 文件（模板 `deploy/testnet-*.env.example`），`s03ft testnet check / run`；框架守卫 `fw_venue.py` 核对 freqtrade 实际使用的接口全部是测试环境、Hyperliquid 按测试网签名，否则拒绝启动与入场 |
 | v2.15 | 模拟盘与回测的交易所端口：Binance / OKX / Hyperliquid 三套配置（加密货币 + 美股永续，标 `fw_sim_only`，实盘模式拒绝启动，不需要密钥）；`s03ft sim list / data / backtest / dryrun`；Hyperliquid 用逐对下载累积最近 5000 根 K 线；TradFi 识别补上 OKX `instCategory` 与 Hyperliquid HIP-3；README 标注推荐的新闻 API（EQN、BlockBeats、Odaily） |
 | v2.14 | 资产类别接口：配置 `fw_asset_classes` 把交易所的美股永续（例如 Binance TSLA/USDT:USDT）归到 `us_equity`，按 NYSE 交易日历（休市、提前收盘、夏令时）限制开仓，可选收盘 / 长假 / 个股事件前平仓，风险参数只能更严格；没声明的 TradFi 合约拒绝入场；新日历用 `register_calendar` 接入；`s03ft doctor` 检查类别配置。默认不启用 |
 | v2.13 | freqtrade 升级到 2026.10（需要 Python ≥ 3.12）；支持多单与空单（止损、定仓、杠杆、止损穿越、分批止盈、相关性、风险记录、R、监控都按方向处理）；交易方向在配置里设置（`fw_trade_direction` 全局、`fw_pair_directions` 按交易对），默认多空都做；`s03ft doctor` 检查方向设置和监控交易对与白名单一致 |

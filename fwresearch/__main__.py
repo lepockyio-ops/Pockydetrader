@@ -417,7 +417,7 @@ def cmd_verdict(a) -> int:
 
 
 # ---------------------------------------------------------------- matrix
-STRESS_VARIANTS = {"cost2x", "delay1", "funding2x"}             # 压力方案：不计入尝试次数，单独判定
+STRESS_VARIANTS = {"cost2x", "delay1", "funding2x", "fillthru"}             # 压力方案：不计入尝试次数，单独判定
 
 
 def load_matrix_trades(results_dir: str) -> pd.DataFrame:

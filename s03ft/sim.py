@@ -3,6 +3,7 @@
 只用交易所的公开行情接口，不需要也不读取任何 API 密钥；配置都标了 fw_sim_only（框架在实盘模式下拒绝启动）。
 
   s03ft sim list                                     # 三个交易所的配置、交易对、检查结果
+  s03ft sim pairs --exchange okx                     # v2.18：按全市场 + 流动性过滤算出此刻的交易对，存成固定列表（回测与下载数据用）
   s03ft sim data --exchange okx [--timerange 20260901-] [--timeframes 15m 1d]
   s03ft sim backtest --exchange okx --strategy MyStrategy [--timerange 20261001-20261120] [--strategy-path DIR]
   s03ft sim dryrun --exchange hyperliquid            # 前台运行 freqtrade 模拟盘（Ctrl+C 停止）
@@ -53,6 +54,9 @@ def sim_checks(add, cf: Path, home: Path) -> None:
         err = f"类别交易对不在白名单：{miss}" if miss else ""
     except ValueError as e:
         classes, err = {}, str(e)
+    from s03ft.cli import entry_checks
+
+    entry_checks(add, cf, cfg, home)
     add(f"{cf.name} 的资产类别有效", not err,
         err or "；".join(f"{n}: {len(c['pairs'])} 个" for n, c in classes.items()))
 
@@ -66,7 +70,45 @@ def _extra(a) -> list[str]:
     return out
 
 
-def snapshot(cfg_files: list[str], timeframes: list[str], timerange: str, datadir: Path) -> list[str]:
+def pairs_file(home: Path, exchange: str) -> Path:
+    return home / "user_data" / "pairs" / f"sim-{exchange}.json"
+
+
+def resolve_pairs(home: Path, exchange: str, extra: list[str]) -> list[str]:
+    """v2.18：模拟配置用动态交易对列表（全市场 + 流动性过滤）。回测与下载数据需要固定列表：用 freqtrade test-pairlist
+    按配置算出**此刻**的列表，存到 user_data/pairs/sim-<交易所>.json。注意幸存者偏差：现在满足条件的交易对，过去不一定满足。"""
+    cmd = ["freqtrade", "test-pairlist", "-c", str(config_path(home, exchange)), *extra, "--print-json"]
+    r = subprocess.run(cmd, cwd=home, capture_output=True, text=True)
+    lines = [x for x in (r.stdout or "").strip().splitlines() if x.startswith("[")]
+    if r.returncode != 0 or not lines:
+        raise RuntimeError(f"test-pairlist 失败：{(r.stderr or '')[-400:]}")
+    pairs = json.loads(lines[-1])
+    f = pairs_file(home, exchange)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    import datetime as _dt
+
+    f.write_text(json.dumps({"exchange": exchange, "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+                             "pairs": pairs}, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    return pairs
+
+
+def saved_pairs(home: Path, exchange: str, extra: list[str]) -> list[str]:
+    f = pairs_file(home, exchange)
+    if f.exists():
+        return list(json.loads(f.read_text("utf-8"))["pairs"])
+    return resolve_pairs(home, exchange, extra)
+
+
+def static_overlay(home: Path, exchange: str, pairs: list[str]) -> Path:
+    """把动态列表换成固定列表的附加配置（回测不支持动态交易对列表）。"""
+    f = home / "user_data" / "pairs" / f"sim-{exchange}.static.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"pairlists": [{"method": "StaticPairList"}], "exchange": {"pair_whitelist": pairs}}), "utf-8")
+    return f
+
+
+def snapshot(cfg_files: list[str], timeframes: list[str], timerange: str, datadir: Path, prepend: bool = False,
+             pairs: list[str] | None = None) -> list[str]:
     """Hyperliquid：用 freqtrade 的逐对下载取最近一段（每个周期最多约 5000 根）并合并进本地数据。返回取不到的交易对。"""
     from freqtrade.configuration import Configuration
     from freqtrade.configuration.timerange import TimeRange
@@ -78,10 +120,10 @@ def snapshot(cfg_files: list[str], timeframes: list[str], timerange: str, datadi
     cfg["runmode"] = RunMode.UTIL_EXCHANGE
     cfg["datadir"] = datadir
     ex = ExchangeResolver.load_exchange(cfg, validate=False)
-    pairs = list(cfg["exchange"]["pair_whitelist"])
+    pairs = list(pairs if pairs is not None else cfg["exchange"]["pair_whitelist"])
     return refresh_backtest_ohlcv_data(ex, pairs=pairs, timeframes=timeframes, datadir=datadir, trading_mode="futures",
                                        timerange=TimeRange.parse_timerange(timerange) if timerange else None,
-                                       data_format="feather")
+                                       data_format="feather", prepend=prepend)
 
 
 def cmd_sim(a, home: Path, emit) -> int:
@@ -95,7 +137,7 @@ def cmd_sim(a, home: Path, emit) -> int:
             ok_all &= all(c["ok"] for c in checks)
             rows.append({"exchange": e, "config": str(cf.relative_to(home)), "stake": cfg.get("stake_currency"),
                          "pairs": (cfg.get("exchange") or {}).get("pair_whitelist"), "checks": checks})
-        text = "\n".join(f"{r['exchange']}: {r['config']}（{r['stake']}）{', '.join(r['pairs'] or [])}\n" +
+        text = "\n".join(f"{r['exchange']}: {r['config']}（{r['stake']}）{', '.join(r['pairs'] or []) or '全市场（动态列表，s03ft sim pairs 查看）'}\n" +
                          "\n".join(f"  {'✓' if c['ok'] else '✗'} {c['check']}  {c['detail']}" for c in r["checks"]) for r in rows)
         return emit({"ok": ok_all, "exchanges": rows}, a.json, text)
     cf = config_path(home, a.exchange)
@@ -104,19 +146,38 @@ def cmd_sim(a, home: Path, emit) -> int:
         print(f"{cf.name} 不是模拟配置（dry_run / fw_sim_only），拒绝运行", file=sys.stderr)
         return 2
     base = ["-c", str(cf)] + _extra(a)
+    dynamic = not (cfg.get("exchange") or {}).get("pair_whitelist")
+    if a.sub == "pairs":
+        try:
+            pairs = resolve_pairs(home, a.exchange, _extra(a))
+        except RuntimeError as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return emit({"exchange": a.exchange, "count": len(pairs), "pairs": pairs, "file": str(pairs_file(home, a.exchange))}, a.json,
+                    f"{a.exchange}：{len(pairs)} 个交易对（此刻按流动性过滤的结果），已存到 {pairs_file(home, a.exchange)}\n" + ", ".join(pairs))
+    pairs = saved_pairs(home, a.exchange, _extra(a)) if dynamic and a.sub in ("data", "backtest") else None
+    if pairs is not None:
+        print(f"用固定交易对列表 {pairs_file(home, a.exchange)}（{len(pairs)} 个；有幸存者偏差：这是现在满足流动性条件的交易对）",
+              file=sys.stderr)
     if a.sub == "data":
         tfs = a.timeframes or ["15m", "1d"]
         if a.exchange == "hyperliquid":
             files = [str(cf)] + [x for x in _extra(a) if x != "-c"]
-            missing = snapshot(files, tfs, a.timerange, home / "user_data" / "data" / "hyperliquid")
+            missing = snapshot(files, tfs, a.timerange, home / "user_data" / "data" / "hyperliquid", a.prepend, pairs)
             print("取不到：" + ", ".join(missing) if missing else "完成（Hyperliquid 每个周期只有最近约 5000 根，定期运行以累积历史）")
             return 1 if missing else 0
         cmd = ["freqtrade", "download-data", *base, "--timeframes", *tfs, "--trading-mode", "futures"]
+        if pairs is not None:
+            cmd += ["-p", *pairs]
+        if a.prepend:
+            cmd.append("--prepend")
         if a.timerange:
             cmd += ["--timerange", a.timerange]
         return subprocess.run(cmd, cwd=home).returncode
     if a.sub == "backtest":
         cmd = ["freqtrade", "backtesting", *base, "--strategy", a.strategy, "--cache", "none", "--export", "trades"]
+        if pairs is not None:
+            cmd += ["-c", str(static_overlay(home, a.exchange, pairs))]
         if a.strategy_path:
             cmd += ["--strategy-path", a.strategy_path]
         if a.timerange:
@@ -135,10 +196,11 @@ def cmd_sim(a, home: Path, emit) -> int:
 
 def add_parser(sub, fn) -> None:
     p = sub.add_parser("sim", help="模拟盘与回测的交易所端口：binance / okx / hyperliquid（只用公开行情，不需要密钥）")
-    p.add_argument("sub", choices=["list", "data", "backtest", "dryrun"])
+    p.add_argument("sub", choices=["list", "pairs", "data", "backtest", "dryrun"])
     p.add_argument("--exchange", choices=EXCHANGES)
     p.add_argument("--timerange")
     p.add_argument("--timeframes", nargs="+")
+    p.add_argument("--prepend", action="store_true", help="data：往前补（--timerange 的起点早于本地数据时）")
     p.add_argument("--strategy")
     p.add_argument("--strategy-path")
     p.add_argument("-c", "--config", action="append", help="附加配置（例如本机代理证书），可重复")

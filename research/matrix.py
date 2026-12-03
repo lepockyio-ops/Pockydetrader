@@ -24,6 +24,9 @@
   stop_floor  止损太近时改为下限，而不是放弃
   cost2x      每边手续费 0.19%（0.05% × 2 + 滑点 0.03% × 3 折算成手续费，示例值）
   delay1      入场信号推迟一根 K 线（只在回测里生效），检验对执行延迟的敏感度
+  fillthru    挂单模式（配置 fw_entry.mode = maker / limit）专用：挂单价往更难成交的方向挪 0.1 个百分点，近似排队与逆向选择；
+              配置是挂单模式时自动列为必需的压力方案（v2.19）；v2.20 默认 auto（策略可以逐个信号挂单），同样必需——
+              策略只用直接成交时它与 base 结果相同
   fill_exit / fill_keep  成交价更优、止损太近时立即离场 / 保留原止损（与 widen 对比）
 方案的参数通过 S03_RESEARCH_OVERRIDES 传给框架，优先级高于策略的 framework_params，只在回测里生效（v2.8）。
 方案与 base 的实际参数相同（例如策略本身就用 floor）时，这个方案记为失败，不出结果——不会悄悄跑成 base 的复制品。
@@ -64,9 +67,11 @@ VARIANTS = {                                    # 方案 → (框架参数覆盖
     "delay1": ({"research_entry_delay_bars": 1}, []),
     "fill_exit": ({"better_fill_policy": "exit"}, []),        # 成交价更优、止损太近时立即离场（与 widen 对比）
     "fill_keep": ({"better_fill_policy": "keep"}, []),        # 保留原结构止损
+    # v2.19：挂单模式（maker / limit）的成交压力——挂单价往更难成交的方向挪 0.1 个百分点（示例值），近似“价格要穿过挂单价才成交”
+    "fillthru": ({"research_limit_penetration_pct": 0.1}, []),
 }
 FINGERPRINT_ENV = ("FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS")
-RUN_VARIANTS = {"cost2x", "delay1"}            # 需要单独回测的压力方案
+RUN_VARIANTS = {"cost2x", "delay1", "fillthru"}  # 需要单独回测的压力方案
 POST_HOC = {"stopslip"}                         # 由 base 的逐笔记录事后计算的压力方案
 PORTFOLIO = RES / "portfolio"
 
@@ -209,6 +214,14 @@ def fingerprint() -> dict:
     return parts
 
 
+def entry_mode() -> str:
+    """研究所用配置的入场下单方式（v2.19，fw_entry.mode；没写 = taker）。"""
+    try:
+        return str((json.loads(Path(CONFIG).read_text("utf-8")).get("fw_entry") or {}).get("mode", "auto"))   # v2.20 默认 auto
+    except (OSError, ValueError):
+        return "taker"
+
+
 def strategy_requirements() -> dict:
     """读策略类声明的研究要求（research_stress、research_stop_slip）、周期，以及 framework_params 里研究方案会改的参数。"""
     import importlib.util
@@ -227,6 +240,11 @@ def strategy_requirements() -> dict:
             import framework_base as fb
 
             req = tuple(getattr(cls, "research_stress", fb.DEFAULT_RESEARCH_STRESS))
+            waivers0 = dict(getattr(cls, "research_stress_waivers", None) or {})
+            mode = entry_mode()
+            if "fillthru" not in req and (mode in ("maker", "limit") or (
+                    mode == "auto" and len(str(waivers0.get("fillthru") or "").strip()) < 4)):
+                req = req + ("fillthru",)                  # v2.19：挂单必须过成交压力；v2.20：auto 下只用直接成交的策略可写理由豁免
             unknown = set(req) - RUN_VARIANTS - POST_HOC
             if unknown:
                 raise SystemExit(f"{name}.research_stress 含未知压力方案 {sorted(unknown)}；可选 {sorted(RUN_VARIANTS | POST_HOC)}")
@@ -234,8 +252,8 @@ def strategy_requirements() -> dict:
             if below:                                      # v2.9：框架的最低压力方案，策略不能去掉
                 raise SystemExit(f"{name}.research_stress 去掉了框架要求的压力方案 {below}（最低集合 {list(fb.MIN_RESEARCH_STRESS)}）")
             waivers = dict(getattr(cls, "research_stress_waivers", None) or {})
-            dropped = [v for v in fb.DEFAULT_RESEARCH_STRESS if v not in req]
-            no_reason = [v for v in dropped if len(str(waivers.get(v) or "").strip()) < 4]
+            dropped = [v for v in fb.DEFAULT_RESEARCH_STRESS if v not in req] + (["fillthru"] if "fillthru" not in req else [])
+            no_reason = [v for v in dropped if v != "fillthru" and len(str(waivers.get(v) or "").strip()) < 4]
             if no_reason:
                 raise SystemExit(f"{name} 去掉了默认压力方案 {no_reason}，但 research_stress_waivers 里没有写理由")
             fp_ = {k: v for k, v in (getattr(cls, "framework_params", None) or {}).items() if k in fb.RESEARCH_KEYS}

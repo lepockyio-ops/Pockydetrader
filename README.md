@@ -1,10 +1,11 @@
-# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.15 · 策略留空）
+# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.20 · 策略留空）
 
 这是一个基于 [freqtrade](https://www.freqtrade.io/) 2026.10、**不含交易策略的框架**，交易规则由你写成一个继承 `FrameworkStrategy` 的策略接入。框架已经提供：
 
 - 风控：止损护栏、按风险定仓、逐仓杠杆与强平距离、事件窗口、总风险与相关性、交易所端止损、Protections；
 - 资产类别接口（v2.14）：交易所的美股永续（例如 Binance 的 TSLA/USDT:USDT）按美股交易时段、休市与个股事件管理，默认不启用；
 - 模拟盘与回测的交易所端口（v2.15）：Binance、OKX、Hyperliquid 三套现成配置，加密货币与美股永续都能跑，只用公开行情、不需要密钥；
+- 交易所官方模拟盘（v2.16–v2.17）：Binance、Bybit、Bitget、OKX 的 Demo Trading，Gate TestNet，Hyperliquid testnet，用虚拟资金走真实下单路径；框架守卫保证只连模拟环境；
 - 监控告警、官方事件日历、复盘指标；
 - 研究前端：找想法、筛因子、统计检验；
 - 由 OpenClaw agent 运营，以及一键部署脚本。
@@ -96,6 +97,7 @@ freqtrade backtesting -c $S03_FT_CONFIG --strategy SmaCrossExample --strategy-pa
 | OpenClaw 配置（合并 `deploy/openclaw/openclaw.s03.json5`） | hooks token、模型 id；装了 Vibe-Trading 时把 `mcp.servers["vibe-trading"].enabled` 改为 `true` | 你 | Vibe-Trading 关闭 |
 | `/etc/s03/blockbeats.env` | BlockBeats API Key（只放这一个）；新闻守卫（与 Odaily 同时必需）和研究 MCP 共用 | 你 | 启用新闻守卫时必填 |
 | `/etc/s03/vibe-trading.env` | 只放大模型配置，绝不放交易所密钥 | 你 | 不填也能用因子库和行情工具 |
+| `/etc/s03/testnet-<交易所>.env` 或 `~/.config/s03/testnet-<交易所>.env`（v2.16） | 官方模拟盘的凭据（各交易所模拟盘单独创建的 API Key；OKX、Bitget 另有 Passphrase；Hyperliquid 测试网地址 + API 钱包私钥），权限 600 | 只能是你 | 不用官方模拟盘时不需要 |
 
 **增减交易对**：
 1. 在 `config.json`（服务器上是 `/etc/s03/ft-config.json`）的 `exchange.pair_whitelist` 里删掉或追加交易对，写法是 `XXX/USDT:USDT`（Binance USDⓈ-M 永续）。
@@ -109,6 +111,38 @@ freqtrade backtesting -c $S03_FT_CONFIG --strategy SmaCrossExample --strategy-pa
 - `"fw_pair_directions": {"HYPE/USDT:USDT": "long"}`：按交易对覆盖（没写的交易对用 `fw_trade_direction`）。
 - 不允许的方向：策略的信号在生成时就被清掉，下单前框架再查一次；取值无效时机器人启动报错，入场检查一律拒绝。回测也按这个设置执行。
 - 策略里用 `enter_long` / `enter_short` 写信号，止损写在 `fw_stop`：多单在入场价下方，空单在上方。
+
+**入场下单方式：直接成交或挂单（v2.19；v2.20 起默认三种都开放，由策略逐个信号选）**：配置 `fw_entry`（用户设定）。
+
+| 下单方式 | 挂单价格（做多为例，做空相反） | 等待（示例值） | 适合 |
+|---|---|---|---|
+| `taker` | 对手价（卖一），基本立刻成交 | `taker_wait_min` 3 分钟 | 要求一定成交 |
+| `maker` | 同侧最优价（买一）；回测里没有订单簿，按 freqtrade 给的价格 | `max_wait_min` 60 分钟 | 省手续费，接受部分信号不成交 |
+| `limit` | 策略在信号行写的 `fw_entry_price`（例如回踩位）；比卖一还高时按卖一 | `max_wait_min` 60 分钟 | 回踩入场、突破后等回撤 |
+
+- `mode = "auto"`（默认）：三种都开放。策略在信号行写 `fw_entry_mode`（`taker` / `maker` / `limit`）指定这一笔怎么下；没写时，有 `fw_entry_price` 就挂 limit，
+  否则直接成交（与 v2.18 及以前相同）；写了无效值拒绝入场。`mode` 设成 `taker` / `maker` / `limit` 则锁定只用一种（忽略信号里的选择）。
+- 示例策略 `SmaCrossExample` 写的是 `fw_entry_mode = "taker"`，改成 `"limit"` 就按它的回踩价挂单（实测：同一区间 11 笔 → 9 笔，与锁定 limit 模式一致）。
+
+```json
+"fw_entry": {"mode": "auto", "max_wait_min": 60, "taker_wait_min": 3, "cancel_on_opposite_signal": true, "limit_fallback": "skip"},
+"unfilledtimeout": {"entry": 60, "exit": 10, "exit_timeout_count": 0, "unit": "minutes"}
+```
+- v2.20 起所有配置的 `unfilledtimeout.entry` 改为 60 分钟（freqtrade 的硬上限，必须不小于会用到的最长等待）；直接成交单 3 分钟未成交由框架撤单（以前由 freqtrade 撤）。
+- 三种模式都不超过 `fw_entry_cap`。计划止损按**挂单价**过护栏，仓位和杠杆也按挂单价算；挂单期间按下单数量计入总在险风险（挂单会占用 `max_open_trades` 的名额）。
+- 挂单期间框架每轮检查，出现下面任一情况就撤单：已部分成交（撤剩余，已成交部分马上挂止损）、挂满 `max_wait_min`、价格先穿过计划止损、最新 K 线出现反向信号
+  （`cancel_on_opposite_signal`）、入场检查会拒绝的情况（事件窗口、资产类别的休市 / 收盘缓冲 / 个股事件、新闻守卫）。
+- `unfilledtimeout.entry` 是 freqtrade 的硬上限，必须 ≥ 会用到的最长等待（auto / maker / limit：`max_wait_min`；锁定 taker：`taker_wait_min`；启动时检查，否则报错）。
+- `limit` 模式下信号行没写 `fw_entry_price`：`limit_fallback = skip` 不下单（默认），`taker` 按对手价下单。示例策略 `SmaCrossExample` 写了回踩 EMA20 的挂单价（示例值）。
+- 只挂 maker 单（post-only，会吃单时交易所直接拒单）：加 `"order_time_in_force": {"entry": "PO", "exit": "GTC"}`。freqtrade 2026.10 只在 Binance、Bybit、Bitget 上支持；
+  OKX、Gate、Hyperliquid 只能用普通限价单（价格变动时可能变成吃单）；PO 只能配锁定的 maker / limit 模式（auto 和 taker 里有直接成交单，会被拒单）。`s03ft doctor` 会检查这些组合。
+- **回测会高估挂单的成交**：freqtrade 只要 K 线碰到挂单价就算成交，模拟不了排队与逆向选择；回测也只用一个手续费率，不区分 maker / taker。
+  所以研究流程把压力方案 `fillthru`（挂单价往更难成交的方向挪 0.1 个百分点，示例值）列为必需：锁定 maker / limit 时不能去掉；auto（默认）下，
+  只用直接成交的策略可以在 `research_stress_waivers` 里写理由豁免。
+  实测（OKX 数据，2026-10-05—10-26，BTC + SOL，示例策略）：taker 11 笔、limit 9 笔、limit + fillthru 5 笔——挂单策略对成交假设很敏感。
+- 止盈仍是市价减仓，止损仍是交易所端止损单；没有改。**阶段挂单止盈止损**（v2.20 核对，未实现）：freqtrade 2026.10 每笔交易同一时刻只能有一张入场或离场挂单
+  （再下新单会撤掉旧单），止损单只有一张；合约上挂着离场单时交易所止损单保留。所以可以做到“止盈分段依次挂限价单 + 每段成交后上移止损”，
+  做不到“多段止盈同时挂在交易所”和“多张分段止损单”。见 `docs/REFERENCE.md`。
 
 **美股永续（资产类别，v2.14，默认不启用，用户设定）**：交易所提供的股票永续合约走的是同一个交易所接口，
 例如 Binance USDⓈ-M 的 TradFi 永续（`TSLA/USDT:USDT`、`NVDA/USDT:USDT`、`AAPL/USDT:USDT`…，USDT 结算）。
@@ -132,26 +166,89 @@ freqtrade backtesting -c $S03_FT_CONFIG --strategy SmaCrossExample --strategy-pa
 **模拟盘与回测：Binance / OKX / Hyperliquid（v2.15）**：三套现成配置，只用交易所的公开行情接口，**不需要也不要填任何 API 密钥**。
 配置都标了 `"fw_sim_only": true`：框架在实盘模式下拒绝启动（`dry_run` 改成 false 也一样），实盘请用你自己审核过的 `config.json`。
 
-| 交易所 | 配置 | 结算 | 加密货币 | 美股永续（`us_equity`） | 本环境验证（2026-11-21） |
+| 交易所 | 配置 | 结算 | 交易对（v2.18：全市场 + 流动性过滤） | 美股永续（自动归到 `us_equity`） | 本环境验证 |
 |---|---|---|---|---|---|
-| Binance USDⓈ-M | `user_data/config-sim-binance.json` | USDT | BTC、ETH、SOL、BNB、HYPE `/USDT:USDT` | TSLA、NVDA、AAPL、SPY、QQQ `/USDT:USDT`（TradFi 永续） | 配置通过 freqtrade 校验，交易对在 freqtrade 自带档位表里；**未实测**（Binance API 对本环境返回 451） |
-| OKX 永续 | `user_data/config-sim-okx.json` | USDT | 同上 | TSLA、NVDA、AAPL、SPY、QQQ `/USDT:USDT`（OKX 股票永续） | 下载数据、回测（43 笔，其中股票 9 笔全部在 NYSE 时段内）、模拟盘启动 |
-| Hyperliquid | `user_data/config-sim-hyperliquid.json` | USDC | BTC、ETH、SOL、BNB、HYPE `/USDC:USDC` | `XYZ-TSLA`、`XYZ-NVDA`、`XYZ-AAPL`、`XYZ-SP500`、`XYZ-XYZ100` `/USDC:USDC`（HIP-3 的 xyz 市场） | 取数据、回测（23 笔，其中股票 10 笔全部在 NYSE 时段内）、模拟盘启动 |
+| Binance USDⓈ-M | `user_data/config-sim-binance.json` | USDT | 全部 USDT 永续 | TradFi 永续（例如 TSLA、NVDA、AAPL、SPY、QQQ） | 配置通过 freqtrade 校验；**未实测**（Binance API 对本环境返回 451） |
+| OKX 永续 | `user_data/config-sim-okx.json` | USDT | 全部 USDT 永续（2026-12-03 过滤后 103 个） | OKX 股票永续（instCategory 3） | 全市场列表、下载数据、回测、模拟盘启动 |
+| Hyperliquid | `user_data/config-sim-hyperliquid.json` | USDC | 全部 USDC 永续 + HIP-3 xyz 市场（2026-12-03 过滤后 54 个） | xyz 股票与美股指数（例如 `XYZ-TSLA`、`XYZ-SP500`） | 全市场列表、取数据、回测、模拟盘启动 |
 
 ```bash
-s03ft sim list                                                      # 三套配置的交易对与检查（模拟盘、无密钥、资产类别）
-s03ft sim data --exchange okx --timerange 20260901-                 # 下载回测数据（K 线、标记价、资金费）
+s03ft sim list                                                      # 三套配置的检查（模拟盘、无密钥、资产类别）
+s03ft sim pairs --exchange okx                                      # v2.18：算出此刻的全市场交易对（流动性过滤后），存成固定列表
+s03ft sim data --exchange okx --timerange 20260901-                 # 按固定列表下载回测数据（K 线、标记价、资金费；全市场要 10 分钟以上）
+s03ft sim data --exchange hyperliquid --timeframes 1d --timerange 20260301- --prepend   # 往前补日线（策略的日线指标需要足够长的历史）
 s03ft sim backtest --exchange okx --strategy MyStrategy --timerange 20261001-20261120
 s03ft sim dryrun --exchange hyperliquid --strategy MyStrategy       # 前台运行模拟盘（Ctrl+C 停止）
 ```
 
-- 加减交易对：改对应配置的 `exchange.pair_whitelist`；股票、商品等 TradFi 合约还要写进 `fw_asset_classes.us_equity.pairs`，否则框架拒绝入场。
+- **全市场交易对（v2.18，用户设定）**：模拟配置和官方模拟盘配置不再写死交易对，用 freqtrade 的动态列表取所在交易所的全部永续（USDT 或 USDC 结算），
+  每 30 分钟刷新。模拟配置再过一遍流动性过滤（阈值都是示例值）：24 小时成交额 ≥ 500 万（`VolumePairList.min_value`）、上线 ≥ 30 天（`AgeFilter`）、
+  买卖价差 ≤ 0.3%（`SpreadFilter`；Hyperliquid 行情没有买卖价，不用这一项）。OKX 的行情接口不给合约成交额，改按最近 24 根 1 小时 K 线计算（每小时刷新）。
+  官方模拟盘的成交量是模拟出来的，只取全部交易对、不按成交量过滤。实盘模板 `config.json` 仍是 5 个币，没有改。
+- **美股合约自动归类**：`us_equity` 打开了 `auto_tradfi`，交易所标为股票的合约（OKX instCategory 3、Bitget isRwa、Binance TradFi、Hyperliquid HIP-3）自动按
+  NYSE 日历处理，不用逐个写进 `pairs`。商品、外汇、非美国指数、港股 / A 股 / 韩股 / 日股 / 台股 / 印度股、未上市公司（例如 ANTHROPIC、OPENAI、SPCX）
+  在默认排除名单 `fw_assets.DEFAULT_TRADFI_EXCLUDE` 里：它们写进了 `pair_blacklist` 不进白名单，即使进来框架也会拒绝入场。
+  交易所不提供“上市地 / 交易时段”字段，这份名单是按 2026-12-03 的上架情况整理的（模型推断）；新上的非美股合约要你自己加进 `us_equity.exclude`（正则）和 `pair_blacklist`。
+- 回测不支持动态列表：`s03ft sim data / backtest` 用 `s03ft sim pairs` 存下的固定列表（`user_data/pairs/sim-<交易所>.json`；没有时先自动算一次）。
+  这是**现在**满足流动性条件的交易对，拿它回测过去有幸存者偏差（过去下架或流动性差的币不在里面），结果会偏乐观。
+- 同时持仓数仍由 `max_open_trades`（3）限制；交易对越多，信号越多，排队与相关性检查的作用越大。
 - 模拟配置里 `us_equity.events_required` 是 `false`（没有个股事件文件也能模拟）；宏观事件日历仍按 `S03_EVENTS_REQUIRED`：回测命令默认设为 0，模拟盘需要事件文件（`s03ft events build`）或自行设为 0。
 - **Hyperliquid**：每个周期只能取到最近 5000 根 K 线（15m 约 52 天），freqtrade 的 `download-data` 因此拒绝下载；`s03ft sim data` 改用 freqtrade 的逐对下载取这一段并与本地数据合并，**定期运行（例如每周）历史才会变长**。
   资金费每小时结算；交易所端止损只支持限价止损（配置已改为 `"stoploss": "limit"`，没有触发价类型设置）。HIP-3 市场只能逐仓，需要 `exchange.hip3_dexes`。
   HIP-3 市场由第三方部署：预言机价格、杠杆上限由部署方设定，部署方可以暂停交易并按标记价结算全部仓位（Hyperliquid 文档）。
 - **OKX**：股票永续资金费 8 小时一次（本地数据：81 天 245 条）；`instCategory` 3 = 股票、4 = 商品，框架据此识别。账户能否交易股票永续取决于地区和 KYC，模拟盘不涉及。
 - 所有数值（开收盘缓冲、单笔风险等）都是示例值；模拟盘结果不代表实盘成交。
+
+**交易所官方模拟盘：Binance / Bybit / Bitget / OKX Demo Trading、Gate TestNet、Hyperliquid testnet（v2.16–v2.17）**：上面的 `s03ft sim` 是 freqtrade 在本机模拟撮合；
+官方模拟盘则是 freqtrade 以 `dry_run = false` 运行、订单真的发到交易所的**测试环境**（虚拟资金），能检验下单、交易所端止损单、撤单、
+部分成交、杠杆设置这些本机模拟测不到的环节。
+
+| 交易所 | 配置 | 测试环境接口 | 凭据（放 env 文件） | 交易对（v2.18 起都是该模拟盘的全部永续） |
+|---|---|---|---|---|
+| Binance USDⓈ-M Demo Trading | `user_data/config-testnet-binance.json` | `demo-fapi.binance.com` | 在 [demo.binance.com](https://demo.binance.com/) 开启 Demo Trading 后，于 API 管理创建的 Key / Secret | 全部 USDT 永续 |
+| Hyperliquid testnet | `user_data/config-testnet-hyperliquid.json` | `api.hyperliquid-testnet.xyz` | 测试网账户地址 + 在测试网 app 批准的 **API 钱包（agent wallet）私钥** | 全部 USDC 永续（不含 HIP-3 市场：测试网配置没有设 `hip3_dexes`，测试网上也没有 xyz） |
+| Bybit Demo Trading（v2.17） | `user_data/config-testnet-bybit.json` | `api-demo.bybit.com`（freqtrade 原生 `demo_trading`） | Demo 账户里单独创建的 Key / Secret | 全部 USDT 永续 |
+| Bitget Demo Trading（v2.17） | `user_data/config-testnet-bitget.json` | `api.bitget.com` + 请求头 `paptrading: 1` | 切到 Demo 模式后单独创建的 Demo Key / Secret / Passphrase | 全部 USDT 永续（Demo 里也有美股合约，自动归到 us_equity） |
+| OKX Demo Trading（v2.17） | `user_data/config-testnet-okx.json` | `www.okx.com` + 请求头 `x-simulated-trading: 1` | 切到 Demo Trading 后单独创建的 Demo Key / Secret / Passphrase | 全部 USDT 永续（2026-12-03 共 144 个，含美股合约） |
+| Gate TestNet（v2.17） | `user_data/config-testnet-gate.json` | `api-testnet.gateapi.io/api/v4` | 「Futures TestNet APIKeys」页签单独创建的 Key / Secret | 全部 USDT 永续 |
+
+1. 准备凭据（只由你本人操作，**不要贴进任何对话**，也不要让 agent 代填）：
+   - Binance：登录 demo.binance.com → 开启 Demo Trading → API 管理 → 创建 API。只用模拟盘的 Key，不要用生产环境的；
+   - Hyperliquid：在 [测试网水龙头](https://app.hyperliquid-testnet.xyz/drip) 领 1,000 测试 USDC（要求这个地址在主网存过款）；
+     在测试网 app 的 API 页面为这个账户批准一个新的 API 钱包，私钥只用来签名下单。**不要填主钱包私钥**，不要复用主网的 API 钱包地址；
+   - Bybit / Bitget / OKX：先切到 Demo（模拟）模式，再在那里单独创建 API Key；正式账户的 Key 不能用、也不要用；
+   - Gate：没有独立模拟盘，只有 TestNet；在 API 管理的「Futures TestNet APIKeys」页签单独创建 Key。
+2. 复制模板并收紧权限（每个交易所一个模板：`deploy/testnet-<交易所>.env.example`）：
+   ```bash
+   mkdir -p ~/.config/s03
+   cp deploy/testnet-hyperliquid.env.example ~/.config/s03/testnet-hyperliquid.env   # 服务器上放 /etc/s03/
+   chmod 600 ~/.config/s03/testnet-hyperliquid.env && editor ~/.config/s03/testnet-hyperliquid.env
+   ```
+3. 检查并运行：
+   ```bash
+   s03ft testnet check --exchange hyperliquid --online      # 配置、凭据文件（只报变量名）、freqtrade 实际使用的接口地址、交易对
+   s03ft testnet run   --exchange hyperliquid --strategy MyStrategy   # 前台运行（Ctrl+C 停止）
+   ```
+
+安全设计：
+- 配置里不写凭据。凭据文件只接受这个交易所需要的变量（两个；OKX、Bitget 三个，含 Passphrase），权限不是 600 就拒绝；运行时清掉外部的 `FREQTRADE__*` 环境变量，避免它们改掉交易所或接口地址。
+- 配置标了 `"fw_testnet_only": true`：框架在启动和每次入场前核对 freqtrade **实际建好的** ccxt 对象。只要有一个接口地址不是测试环境、Hyperliquid 没按测试网签名，
+  或者启用了 WebSocket，机器人就拒绝启动、拒绝入场（已用真实 freqtrade 验证：用附加配置把地址改回主网时启动失败）。
+  OKX、Bitget 的模拟盘和实盘是**同一个域名**，只靠请求头区分，所以守卫对它们另查切换开关：OKX 要求 ccxt 对象带 `x-simulated-trading: 1` 请求头，
+  Bitget 要求 `sandboxMode = true`（ccxt 据此在签名时加 `PAPTRADING: 1`；测试会生成签名请求核对请求头）。去掉开关时 freqtrade 拒绝启动（已实测）。
+- Gate：配置把 ccxt 里 Gate 的每一个 REST 地址都改成 `api-testnet.gateapi.io`；旧测试网域名 `fx-api-testnet.gateio.ws` 已失效（本环境实测 502），配置和守卫都不允许它。
+- 用单独的数据库（`tradesv3.testnet-<交易所>.sqlite`），不和 dry-run 或实盘的记录混在一起。
+- 宏观事件日历仍然生效：没有事件文件时会拒绝入场，测试时可以设 `S03_EVENTS_REQUIRED=0`。
+
+限制：
+- 测试环境是**独立的市场**。Hyperliquid 测试网的价格和成交量与主网不同（2026-12-03 同一时刻 BTC 测试网 59,646、主网 58,975），没有 xyz 美股市场；
+  Binance 模拟盘的价格接近实盘，但 freqtrade 官方特意关闭了对它的支持（代码注释：“它是一个独立的市场，不是模拟的实盘市场”），这里是用 `_ft_has_params` 打开的。
+  所以官方模拟盘适合检验**执行流程**，不适合评估策略收益。
+- Binance Demo Trading 在本环境无法访问（HTTP 451），只核对了 freqtrade 实际使用的接口全部是 demo 主机；**下单流程未实测**。Hyperliquid 测试网的接口与行情已实测；因为没有凭据，**下单同样未实测**。
+- Binance Demo Trading 只在部分国家和地区提供，不支持 TWAP、网格等功能（Binance FAQ）；Hyperliquid 测试网的领币规则以官方页面为准。
+- v2.17 实测（2026-12-03，不带凭据，用 dry_run 覆盖启动）：OKX、Bitget、Gate 的配置都能启动并运行；Bybit 在本环境返回 403，只核对了接口主机，**未实测**。四家的下单都未实测（没有凭据）。
+  Gate TestNet 的价格接近实盘但不同（BTC 59,237 对实盘 59,214.8）；Bybit 模拟盘的订单只保留 7 天、少数接口不支持；OKX 模拟盘不支持充提，交易对比实盘少（永续 194 个对 546 个）。
+  Bitget 模拟盘：ccxt 用正式交易对加请求头（旧版 Bitget 模拟盘用 SUSDT-FUTURES 等虚拟产品类型），能否下单要用你的 Demo Key 实测确认。
 筛因子默认用跨币种比较，至少要 5 个币；少于 5 个时自动改用单币择时口径（时间序列 IC）。
 
 ## 5. 接入你的策略（3 步）
@@ -159,7 +256,7 @@ s03ft sim dryrun --exchange hyperliquid --strategy MyStrategy       # 前台运�
 1. **写规格**：填 `docs/STRATEGY_TEMPLATE.md`，包括适用市场、入场信号、止损、仓位、离场、失效条件和对应的想法 id。
 2. **改策略**：编辑 `user_data/strategies/MyStrategy.py`。
    - 设置 `timeframe`。
-   - 在 `populate_entry_trend()` 里写 `enter_long = 1`（做多）或 `enter_short = 1`（做空）和 `fw_stop`（绝对止损价：多单在下方、空单在上方），按需写 `fw_entry_cap`（最差可接受的入场价）。允许的方向在配置里设（第 4 节）。
+   - 在 `populate_entry_trend()` 里写 `enter_long = 1`（做多）或 `enter_short = 1`（做空）和 `fw_stop`（绝对止损价：多单在下方、空单在上方），按需写 `fw_entry_cap`（最差可接受的入场价）和 `fw_entry_price`（挂单价，只在 `fw_entry.mode = limit` 时使用）。允许的方向在配置里设（第 4 节）。
    - 按需实现 `take_profit_legs()`（分批止盈）和 `strategy_exit()`（策略自己的离场）。
    - **删掉 `is_template = True`**；改了类名就同步修改配置里的 `"strategy"`。
 3. **验证**：依次运行 `pytest -q` → `s03ft research g0`（前视偏差检查）→ 研究矩阵 → 统计检验（第 6 节）。

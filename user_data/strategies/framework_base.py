@@ -5,7 +5,9 @@
   2. populate_indicators()：计算你要的指标（可用 @informative 引入其他周期）；
   3. populate_entry_trend()：在入场信号行设置 enter_long = 1（做多）或 enter_short = 1（做空），并写入列 fw_stop（绝对止损价：
      多单在入场价下方，空单在入场价上方）；可选写入 fw_entry_cap（最差可接受的入场价：多单是限价上限，例如“突破价 × 1.001”；
-     空单是限价下限，例如“跌破价 × 0.999”），不写则按信号价成交；
+     空单是限价下限，例如“跌破价 × 0.999”），不写则按信号价成交；可选写入 fw_entry_price（挂单价，配置 fw_entry.mode = limit
+     时使用，v2.19）与 fw_entry_mode（这一笔的下单方式 taker / maker / limit，配置 fw_entry.mode = auto 时生效，v2.20；
+     默认 auto，见 fw_entry.py）；
   4. 可选：take_profit_legs()（分批止盈）、strategy_exit()（自定义离场）、populate_exit_trend()（离场信号）。
 
 框架负责（策略只要不覆盖下面这些回调，就不能绕过）：
@@ -42,6 +44,8 @@ from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy, stoploss_from_absolute
 
 import fw_assets as A                                  # v2.14：资产类别（美股永续等非 24/7 标的）
+import fw_venue as V                                   # v2.16：官方模拟盘守卫
+import fw_entry as E                                   # v2.19：入场下单方式（taker / maker / limit）
 from fw_sessions import make_calendar
 
 logger = logging.getLogger(__name__)
@@ -75,6 +79,9 @@ FW_DEFAULTS = {
     "news_max_age_min": 30.0,
     # 研究用压力方案 delay1：入场信号推迟 N 根 K 线（只在回测 / hyperopt 里生效，实盘与 dry-run 忽略）
     "research_entry_delay_bars": 0,
+    # 研究用压力方案 fillthru（v2.19）：挂单模式（maker / limit）在回测里把挂单价往更难成交的方向挪这么多个百分点
+    # （近似“价格要穿过挂单价才成交”，模拟排队与逆向选择）。只在回测 / hyperopt 里生效。
+    "research_limit_penetration_pct": 0.0,
     # 成交价比下单价更优、按成交价算的止损距离低于下限时怎么办（v2.7，由你决定；研究方案 fill_exit / fill_keep 可对比）：
     #   widen：止损放宽到下限 + 0.02 个百分点（风险仍在预算内，但止损不在原结构位）——v2.6 的行为，默认
     #   exit ：立即离场（最贴近“结构太近就不做”，代价是一笔往返成本）
@@ -95,7 +102,7 @@ FW_DEFAULTS = {
 # 研究方案可以覆盖的参数（v2.8）：由研究脚本通过环境变量 S03_RESEARCH_OVERRIDES（JSON）传入，
 # 优先级高于策略的 framework_params，且只在回测 / hyperopt 里生效（实盘与 dry-run 一律忽略）。
 # v2.7 用 S03_STOP_MIN_MODE 等环境变量改 FW_DEFAULTS，策略的 framework_params 会把它覆盖掉，方案实际没跑（外部审查 v2.7 P2）。
-RESEARCH_KEYS = ("stop_min_mode", "research_entry_delay_bars", "better_fill_policy")
+RESEARCH_KEYS = ("stop_min_mode", "research_entry_delay_bars", "better_fill_policy", "research_limit_penetration_pct")
 # 压力方案（v2.9，外部审查 v2.8 P2-2）：框架要求的最低集合，策略不能去掉；默认集合里其余的方案，去掉要在
 # research_stress_waivers 里写明理由（例如纯市价入场的策略去掉 delay1），理由写进清单和判定报告。
 MIN_RESEARCH_STRESS = ("cost2x", "stopslip")
@@ -162,11 +169,16 @@ def isolated_leverage(stop_dist: float, max_lev: float, mm: float, fw: dict = FW
 PLAN_PREFIX = "fw|"
 
 
-def encode_plan(stop, cap, ts, user: str = "") -> str:
-    """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。"""
+def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None) -> str:
+    """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。entry：limit 模式的挂单价（v2.19，可选）；
+    mode：这个信号的下单方式（v2.20，auto 模式用，可选）。"""
     sv = f"{float(stop):.10g}" if stop is not None and stop == stop else "nan"
     cv = f"{float(cap):.10g}" if cap is not None and cap == cap else ""
     tag = f"{PLAN_PREFIX}s={sv}|c={cv}|t={int(pd.Timestamp(ts).timestamp())}"
+    if entry is not None and entry == entry and float(entry) > 0:
+        tag += f"|e={float(entry):.10g}"
+    if isinstance(mode, str) and mode.strip():
+        tag += f"|m={mode.strip().lower()[:8].replace('|', '')}"
     return (tag + f"|u={user}")[:255] if user else tag
 
 
@@ -175,18 +187,24 @@ def decode_plan(tag) -> dict | None:
     if not isinstance(tag, str) or not tag.startswith(PLAN_PREFIX):
         return None
     parts = {}
-    for p in tag[len(PLAN_PREFIX):].split("|", 3):
+    rest = tag[len(PLAN_PREFIX):]
+    while rest:                                            # u= 一定在最后，用户标签里可以有 “|”
+        p, _, rest = rest.partition("|")
         k, _, v = p.partition("=")
+        if k == "u":
+            parts["u"] = v + ("|" + rest if rest else "")
+            break
         parts[k] = v
     try:
         stop = float(parts["s"])
         cap = float(parts["c"]) if parts.get("c") else None
         t = int(parts.get("t") or 0)
+        entry = float(parts["e"]) if parts.get("e") else None
     except (KeyError, ValueError):
         return None
     if stop != stop or stop <= 0:
         return None
-    return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", "")}
+    return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", ""), "entry": entry, "mode": parts.get("m") or None}
 
 
 def _utc(s) -> pd.Timestamp:
@@ -234,8 +252,17 @@ class FrameworkStrategy(IStrategy):
         return self._classes_cache[1]
 
     def asset_class(self, pair: str | None) -> str | None:
-        """交易对所属的资产类别名；没有声明的返回 None（按加密货币 24x7 处理）。"""
-        return self._classes()[2].get(pair) if pair else None
+        """交易对所属的资产类别名：先看 pairs 里的显式声明，再看 auto_tradfi（v2.18：交易所标为 TradFi、不在排除名单里）；
+        都不是返回 None（按加密货币 24x7 处理；若交易所标为 TradFi，入场检查会拒绝）。"""
+        if not pair:
+            return None
+        classes, _, by_pair = self._classes()
+        if pair in by_pair:
+            return by_pair[pair]
+        if any(c["auto_tradfi"] for c in classes.values()):
+            cfg = getattr(self, "config", None) or {}
+            return A.auto_class(classes, pair, self._market(pair), cfg.get("fw_tradfi_markers"))
+        return None
 
     def fw_for(self, pair: str | None) -> dict:
         """这个交易对生效的框架参数：框架参数 + 所属类别的 params（只能更严格，放宽会报错 → 调用方拒绝入场）。"""
@@ -243,6 +270,15 @@ class FrameworkStrategy(IStrategy):
         if not name:
             return self.fw
         return A.merge_params(self.fw, self._classes()[0][name]["params"], name)
+
+    def _testnet_problems(self) -> list[str]:
+        """fw_testnet_only（v2.16）：核对 freqtrade 实际使用的 ccxt 对象只连官方测试环境。回测 / hyperopt 不下单，不检查。"""
+        cfg = getattr(self, "config", None) or {}
+        if not cfg.get("fw_testnet_only") or self._runmode() in RESEARCH_RUNMODES:
+            return []
+        ex = getattr(getattr(self, "dp", None), "_exchange", None)
+        apis = [a for a in (getattr(ex, "_api", None), getattr(ex, "_api_async", None)) if a is not None]
+        return V.venue_problems((cfg.get("exchange") or {}).get("name"), apis, getattr(ex, "_exchange_ws", None) is not None)
 
     def _market(self, pair: str) -> dict | None:
         dp = getattr(self, "dp", None)
@@ -322,6 +358,15 @@ class FrameworkStrategy(IStrategy):
         cfg = getattr(self, "config", None) or {}
         if cfg.get("fw_sim_only") and (self._runmode() == "live" or cfg.get("dry_run") is False):
             raise ValueError("这个配置标了 fw_sim_only（只用于模拟盘与回测，v2.15）：不能用于实盘；实盘请用你自己审核过的配置")
+        ep = E.config_problems(cfg)                        # v2.19：入场下单方式
+        if ep:
+            raise ValueError("入场下单方式设置有问题：" + "；".join(ep))
+        logger.info("入场下单方式：%s", self.entry_settings()["mode"])
+        tp = self._testnet_problems()
+        if tp:
+            raise ValueError("这个配置标了 fw_testnet_only（只能连接交易所官方模拟盘），但：" + "；".join(tp))
+        if cfg.get("fw_testnet_only") and self._runmode() not in RESEARCH_RUNMODES:
+            logger.warning("官方模拟盘模式：订单发往 %s 的测试环境（虚拟资金）", (cfg.get("exchange") or {}).get("name"))
         self.trade_direction()
         for p in (cfg.get("fw_pair_directions") or {}):
             self.trade_direction(p)
@@ -370,7 +415,7 @@ class FrameworkStrategy(IStrategy):
         sides = [c for c in ("enter_long", "enter_short") if c in df.columns]
         delay = int(self.fw.get("research_entry_delay_bars") or 0)
         if delay > 0 and self._runmode() in RESEARCH_RUNMODES:
-            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "enter_tag") if c in df.columns]
+            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "enter_tag") if c in df.columns]
             df[cols] = df[cols].shift(delay)
             for c in sides:
                 df[c] = df[c].fillna(0)
@@ -386,9 +431,11 @@ class FrameworkStrategy(IStrategy):
         nan = pd.Series(float("nan"), index=df.index)
         stop = (df["fw_stop"] if "fw_stop" in df else nan)[m]
         cap = (df["fw_entry_cap"] if "fw_entry_cap" in df else nan)[m]
+        ent = (df["fw_entry_price"] if "fw_entry_price" in df else nan)[m]          # v2.19：limit 模式的挂单价
+        mod = (df["fw_entry_mode"] if "fw_entry_mode" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.20
         user = df["enter_tag"][m].fillna("").astype(str) if "enter_tag" in df else pd.Series("", index=df.index[m])
-        df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv)
-                                  for sv, cv, tv, uv in zip(stop, cap, df["date"][m], user)]
+        df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv, ev, md if isinstance(md, str) else None)
+                                  for sv, cv, tv, uv, ev, md in zip(stop, cap, df["date"][m], user, ent, mod)]
         return df
 
     def _plan_stop(self, entry_tag, rate: float, is_short: bool = False, pair: str | None = None) -> float | None:
@@ -469,12 +516,41 @@ class FrameworkStrategy(IStrategy):
         return not self._calendar(now)[0]
 
     # ---------------------------------------------------------- 入场价、杠杆、仓位（只读 enter_tag 里的计划）
+    def entry_settings(self) -> dict:
+        """入场下单方式（v2.19，配置 fw_entry；不写 = taker）。"""
+        return E.parse(getattr(self, "config", None) or {})
+
+    def _best_same_side(self, pair: str, side: str) -> float | None:
+        """同侧最优价：做多取买一，做空取卖一（回测里没有订单簿，返回 None）。"""
+        if self._runmode() in RESEARCH_RUNMODES:
+            return None
+        try:
+            ob = self.dp.orderbook(pair, 1)
+            book = ob["asks"] if side == "short" else ob["bids"]
+            return float(book[0][0]) if book else None
+        except Exception:                                  # noqa: BLE001
+            return None
+
     def custom_entry_price(self, pair, trade, current_time, proposed_rate, entry_tag, side, **kwargs) -> float:
+        """挂单价格（v2.19）：taker = freqtrade 给的价格（模板是对手价）；maker = 同侧最优价；limit = 策略的 fw_entry_price。
+        三种都不超过 fw_entry_cap。limit 模式缺挂单价且 limit_fallback = skip 时这里仍返回原价，由入场检查拒绝。"""
         plan = decode_plan(entry_tag)
         cap = plan["cap"] if plan else None
-        if not cap:
+        try:
+            cfg = self.entry_settings()
+        except ValueError:
+            cfg = {**E.DEFAULTS}                           # 设置无效：入场检查会拒绝
+        mode = E.effective_mode(cfg, plan)
+        if mode not in E.SIGNAL_MODES:
+            return proposed_rate                            # 无效的下单方式：入场检查会拒绝
+        best = self._best_same_side(pair, side) if mode == "maker" else None
+        px = E.order_price(mode, side, proposed_rate, best, plan.get("entry") if plan else None, cap, cfg["limit_fallback"])
+        if px is None:
             return proposed_rate
-        return max(proposed_rate, cap) if side == "short" else min(proposed_rate, cap)   # 空单：不低于下限
+        pen = float(self.fw.get("research_limit_penetration_pct") or 0)
+        if pen and mode != "taker" and self._runmode() in RESEARCH_RUNMODES:
+            px = E.research_penetration(px, side, pen)
+        return px
 
     def leverage(self, pair, current_time, current_rate, proposed_leverage, max_leverage, entry_tag, side,
                  **kwargs) -> float:
@@ -554,8 +630,21 @@ class FrameworkStrategy(IStrategy):
         if self.is_template:
             return False
         short = side == "short"
+        tp = self._testnet_problems()
+        if tp:
+            logger.error("官方模拟盘守卫：拒绝入场：%s（%s）", pair, "；".join(tp))
+            return False
         if not self.side_allowed(pair, short):
             logger.info("配置不允许%s：拒绝入场：%s", "做空" if short else "做多", pair)
+            return False
+        ecfg = self.entry_settings()                       # v2.19：设置无效时抛错 → confirm_trade_entry 按拒绝处理
+        plan = decode_plan(entry_tag)
+        emode = E.effective_mode(ecfg, plan)
+        if emode not in E.SIGNAL_MODES:
+            logger.info("信号的下单方式 %r 无效（可选 %s）：拒绝入场：%s", emode, E.SIGNAL_MODES, pair)
+            return False
+        if emode == "limit" and ecfg["limit_fallback"] == "skip" and not (plan and plan.get("entry")):
+            logger.info("limit 模式：信号没有 fw_entry_price，不下单：%s", pair)
             return False
         cal_ok, cal_reason, times = self._calendar(current_time)
         if not cal_ok:
@@ -676,7 +765,7 @@ class FrameworkStrategy(IStrategy):
         直到整单成交或超时撤单。撤掉剩余后，已成交部分成为正式仓位，下一轮循环（约 5 秒）绑定止损并挂到交易所。
         返回 True = 按超时撤单（已成交部分保留）。
 
-        注意（v2.9，外部审查 v2.8 P1-1）：订单超过 unfilledtimeout（入场 3 分钟）后，freqtrade 直接按超时处理、
+        注意（v2.9，外部审查 v2.8 P1-1）：订单超过 unfilledtimeout（v2.20 起模板是 60 分钟的硬上限）后，freqtrade 直接按超时处理、
         不再调用本回调，所以撤单失败的监测与告警不能放在这里——在 bot_loop_start 里做（每轮都调用）。"""
         try:
             filled = float(getattr(order, "filled", 0) or 0)
@@ -685,6 +774,41 @@ class FrameworkStrategy(IStrategy):
                 return True
         except Exception:
             logger.exception("检查入场单状态出错：%s", pair)
+        try:
+            return self._pending_entry_cancel(pair, trade, order, current_time)
+        except Exception:                                  # noqa: BLE001  挂单检查出错：撤单（不让不受控的挂单留着）
+            logger.exception("挂单检查出错，撤单：%s", pair)
+            return True
+
+    def _pending_entry_cancel(self, pair, trade, order, current_time) -> bool:
+        """挂着的入场单的撤单规则（v2.19；v2.20 按这笔订单实际的下单方式），见 fw_entry.cancel_reason。"""
+        cfg = self.entry_settings()
+        mode = E.effective_mode(cfg, decode_plan(getattr(trade, "enter_tag", None)))
+        short = bool(getattr(trade, "is_short", False))
+        side = "short" if short else "long"
+        od = getattr(order, "order_date_utc", None) or getattr(trade, "open_date_utc", None)
+        now = current_time if current_time.tzinfo else current_time.replace(tzinfo=timezone.utc)
+        age = (now - od).total_seconds() / 60 if od else 0.0
+        if mode not in ("maker", "limit"):                 # 直接成交单：只看等待时间（v2.20 起由框架撤单）
+            why = E.cancel_reason(cfg, side, age, 0.0, None, None, False, None, "taker")
+            if why:
+                trade.set_custom_data("entry_cancel_reason", why)
+            return bool(why)
+        df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+        last = None if df is None or df.empty else df.iloc[-1]
+        close = float(last["close"]) if last is not None and "close" in last else None
+        opp_col = "enter_long" if short else "enter_short"
+        opposite = bool(last is not None and opp_col in last and last[opp_col] == 1)
+        gate = None
+        cal_ok, cal_reason, times = self._calendar(now)
+        if self._in_event_window(now, times):
+            gate = "event_window"
+        gate = gate or self._asset_block(pair, now) or self._news_block(pair, now)
+        why = E.cancel_reason(cfg, side, age, 0.0, close, self._order_stop(trade), opposite, gate, mode)
+        if why:
+            logger.info("%s 挂单撤单：%s（已挂 %.0f 分钟）", pair, why, age)
+            trade.set_custom_data("entry_cancel_reason", why)
+            return True
         return False
 
     def bot_loop_start(self, current_time: datetime, **kwargs) -> None:

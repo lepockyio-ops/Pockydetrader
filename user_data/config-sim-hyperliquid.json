@@ -15,13 +15,7 @@
     "fw_pair_directions": {},
     "fw_asset_classes": {
         "us_equity": {
-            "pairs": [
-                "XYZ-TSLA/USDC:USDC",
-                "XYZ-NVDA/USDC:USDC",
-                "XYZ-AAPL/USDC:USDC",
-                "XYZ-SP500/USDC:USDC",
-                "XYZ-XYZ100/USDC:USDC"
-            ],
+            "pairs": [],
             "calendar": "nyse",
             "calendar_params": {
                 "session": "regular",
@@ -39,13 +33,23 @@
             "event_before_min": 1440,
             "event_after_min": 60,
             "flat_before_event": true,
-            "params": {}
+            "params": {},
+            "auto_tradfi": true,
+            "exclude_defaults": true,
+            "exclude": []
         }
+    },
+    "fw_entry": {
+        "mode": "auto",
+        "max_wait_min": 60,
+        "taker_wait_min": 3,
+        "cancel_on_opposite_signal": true,
+        "limit_fallback": "skip"
     },
     "liquidation_buffer": 0.05,
     "cancel_open_orders_on_exit": false,
     "unfilledtimeout": {
-        "entry": 3,
+        "entry": 60,
         "exit": 10,
         "exit_timeout_count": 0,
         "unit": "minutes"
@@ -75,26 +79,25 @@
         "name": "hyperliquid",
         "key": "",
         "secret": "",
-        "pair_whitelist": [
-            "BTC/USDC:USDC",
-            "ETH/USDC:USDC",
-            "SOL/USDC:USDC",
-            "BNB/USDC:USDC",
-            "HYPE/USDC:USDC",
-            "XYZ-TSLA/USDC:USDC",
-            "XYZ-NVDA/USDC:USDC",
-            "XYZ-AAPL/USDC:USDC",
-            "XYZ-SP500/USDC:USDC",
-            "XYZ-XYZ100/USDC:USDC"
+        "pair_whitelist": [],
+        "pair_blacklist": [
+            "XYZ-(ADVANTEST|ANT|ANTD|ANTHROPIC|ANTO|B200|BHARTIARTL|BRENTOIL|BYD|BZ|CAMBRICON|CL|COPPER|CSOPSAMSUNG2L|CSOPSK2LHKD|CSOPSKHYNIX2L|CSOPSS2LHKD|CXMT|DOOSBOT|DOOSENER|DXY|ECHO|ELICE|EUR|EURUSD|FASTRETAILING|GBP|GBPUSD|GIGADEV|GIGADEVICE|GOLD|GOLDJM|H100|HANMI|HDFCBANK|HINDUNILVR|HO|HONHAI|HSI|HYUNDAI|ICICIBANK|ITC|JIO|JMKE|JP225|JPMUFG|JPSONY|JPY|KAKAO|KBFG|KBHKD|KIA|KIOXIA|KR200|KSTR|KUAISHOU|LASERTEC|LENOVOHKD|LGELECTRONICS|LGENERGY|LT|MEDIATEK|MEITUAN|MINIMAX|MINIMAXHKD|MOONSHOT|MURATA|NANYA|NATGAS|NAVER|NCLD|NG|NIFTY|OPENAI|PALLADIUM|PAXG|PLATINUM|POLYMARKET|POPMART|PURRDAT|RELIANCE|SAMSUNG|SAMSUNGEM|SBIN|SHEIN|SHEINHKD|SILVER|SKHX|SKHY|SKHYNIX|SMIC|SMSN|SOFTBANK|SPCX|SSBIOLOGICS|SUMIELEC|TAIYOYUDEN|TCS|TENCENT|TENCENTHKD|TOKYOEL|TOYOTA|TWASX|TWDELTA|TWTSM|TWUMC|UNITREE|USDBRL|USDJPY|WALSIN|WINBOND|WUXIBIO|XAG|XAU|XAUT|XCU|XIAOMI|XIAOMIHKD|XPD|XPT|YAGEO|ZCSH|ZHIPU|ZHIPUHKD|ZHONGJI)/.*"
         ],
-        "pair_blacklist": [],
         "hip3_dexes": [
             "xyz"
         ]
     },
     "pairlists": [
         {
-            "method": "StaticPairList"
+            "method": "VolumePairList",
+            "number_assets": 1000,
+            "sort_key": "quoteVolume",
+            "min_value": 5000000,
+            "refresh_period": 1800
+        },
+        {
+            "method": "AgeFilter",
+            "min_days_listed": 30
         }
     ],
     "bot_name": "s03-sim-hyperliquid",

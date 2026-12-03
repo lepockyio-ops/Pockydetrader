@@ -34,10 +34,17 @@
             "params": {}
         }
     },
+    "fw_entry": {
+        "mode": "auto",
+        "max_wait_min": 60,
+        "taker_wait_min": 3,
+        "cancel_on_opposite_signal": true,
+        "limit_fallback": "skip"
+    },
     "liquidation_buffer": 0.05,
     "cancel_open_orders_on_exit": false,
     "unfilledtimeout": {
-        "entry": 3,
+        "entry": 60,
         "exit": 10,
         "exit_timeout_count": 0,
         "unit": "minutes"

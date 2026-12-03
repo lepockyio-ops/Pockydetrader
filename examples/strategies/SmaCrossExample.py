@@ -49,6 +49,12 @@ class SmaCrossExample(FrameworkStrategy):
         df["fw_entry_cap"] = df["close"] * (1 + 0.001)
         df.loc[short, "fw_stop"] = df["swing_high4"] * (1 + 0.001)
         df.loc[short, "fw_entry_cap"] = df["close"] * (1 - 0.001)
+        # v2.19：挂单价：回踩 EMA20 挂单，最多挂在信号价下方 / 上方 0.5%（示例值）
+        df["fw_entry_price"] = df[["ema20", "close"]].min(axis=1).clip(lower=df["close"] * (1 - 0.005))
+        df.loc[short, "fw_entry_price"] = df[["ema20", "close"]].max(axis=1).clip(upper=df["close"] * (1 + 0.005))
+        # v2.20：每个信号的下单方式（配置 fw_entry.mode = auto 时生效）：taker / maker / limit。示例策略默认直接成交；
+        # 改成 "limit" 就按上面的 fw_entry_price 挂单。不写这一列时：有 fw_entry_price → limit，否则 → taker。
+        df["fw_entry_mode"] = "taker"
         df.loc[long_, ["enter_long", "enter_tag"]] = (1, "sma_cross")
         df.loc[short, ["enter_short", "enter_tag"]] = (1, "sma_cross_down")
         return df

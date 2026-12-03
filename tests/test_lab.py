@@ -88,8 +88,21 @@ def test_required_stress_follows_the_strategy(tmp_path, monkeypatch):
     monkeypatch.setenv("FW_STRATEGY_PATH", str(sdir))
     monkeypatch.setenv("FW_STRATEGY", "MarketEntry")
     req = matrix.strategy_requirements()
-    assert req["required_stress"] == ["cost2x", "stopslip"] and req["stop_slip"] == 0.003
+    # v2.20：配置默认 fw_entry.mode = auto，策略可能挂单 → fillthru 必需（没写豁免理由时）
+    assert req["required_stress"] == ["cost2x", "stopslip", "fillthru"] and req["stop_slip"] == 0.003
     assert req["stress_waivers"] == {"delay1": "只用市价单入场，没有排队等待"} and req["strategy_file_sha"]
+    (sdir / "MarketOnly.py").write_text(
+        "from framework_base import FrameworkStrategy\n"
+        "class MarketOnly(FrameworkStrategy):\n"
+        "    research_stress = ('cost2x', 'stopslip')\n"
+        "    research_stress_waivers = {'delay1': '只用市价单入场', 'fillthru': '每个信号都写 fw_entry_mode = taker'}\n", "utf-8")
+    monkeypatch.setenv("FW_STRATEGY", "MarketOnly")
+    req = matrix.strategy_requirements()
+    assert req["required_stress"] == ["cost2x", "stopslip"] and req["stress_waivers"]["fillthru"].startswith("每个信号")
+    monkeypatch.setattr(matrix, "entry_mode", lambda: "limit")                 # 锁定挂单模式：不能豁免
+    assert "fillthru" in matrix.strategy_requirements()["required_stress"]
+    monkeypatch.setattr(matrix, "entry_mode", lambda: "auto")
+    monkeypatch.setenv("FW_STRATEGY", "MarketEntry")
     monkeypatch.setenv("FW_STRATEGY", "NoReason")                              # 去掉 delay1 没写理由
     with pytest.raises(SystemExit, match="理由"):
         matrix.strategy_requirements()
@@ -101,7 +114,7 @@ def test_required_stress_follows_the_strategy(tmp_path, monkeypatch):
         matrix.strategy_requirements()
     monkeypatch.setenv("FW_STRATEGY_PATH", str(ROOT / "examples" / "strategies"))
     monkeypatch.setenv("FW_STRATEGY", "SmaCrossExample")
-    assert matrix.strategy_requirements()["required_stress"] == ["cost2x", "delay1", "stopslip"]   # 框架默认
+    assert matrix.strategy_requirements()["required_stress"] == ["cost2x", "delay1", "stopslip", "fillthru"]   # 框架默认（v2.20：auto 下加 fillthru）
 
 
 REQ = {"strategy": "S", "required_stress": ["cost2x"], "stop_slip": 0.002, "timeframe": "15m",

@@ -32,6 +32,10 @@
 | v2.10 研究流程（同一区间） | `portfolio --all --trials base,stop_floor` 四个方案都成功；基准结果仍为 8 笔、−185.19 USDT；PBO 的候选来自组合回测，开发区间只含样本外起点之前的 7 笔（第 8 笔被排除）；只有 3 周数据，PBO 算不出 → 列为“无法判定”；8 笔的风险来源都是 `stop_loss_abs` |
 | v2.11 研究流程（同一区间） | base、cost2x、stop_floor 共 32 笔，R 的分母全部来自回测时的初始风险记录（`recorded`），未知 0 笔；基准结果仍为 8 笔、−185.19 USDT |
 | v2.12 研究流程（同一区间） | `portfolio-verify --variant base` 与 `verify --job SOL-2026-base` 都报告“完整复现”（成交哈希、结果哈希、版本一致，未知 R 0 笔）；登记簿行号：样本外登记第 1 行、第一次回测第 2 行；手填离散度 0.01 小于自动值，未采用 |
+| v2.20（默认 auto） | 同一区间：示例策略（信号写 taker）11 笔，与 v2.19 taker 相同；信号改写 limit 9 笔，与锁定 limit 相同 |
+| v2.19（挂单入场） | OKX 数据 2026-10-05—10-26，BTC + SOL，示例策略：taker 11 笔、maker 11 笔（回测没有订单簿，与 taker 相同）、limit 9 笔、limit + fillthru 5 笔；limit 模式挂满 30 分钟按 max_wait 撤单；maker 模式以 OKX 模拟配置启动并读到订单簿 |
+| v2.17（官方模拟盘扩展） | OKX、Bitget、Gate 测试配置：freqtrade 启动并运行（dry_run 覆盖，不带凭据），接口只指向模拟环境；关掉切换开关 / 改回实盘地址时拒绝启动；Bybit 只做离线核对（403） |
+| v2.16（官方模拟盘） | Hyperliquid 测试网配置：freqtrade 启动并运行（用 dry_run 覆盖，不带凭据），接口只指向测试网；附加配置改回主网地址时拒绝启动；Binance 配置只核对了接口主机（451） |
 | v2.15（模拟端口） | OKX 配置 2026-10-01—11-20：43 笔（股票永续 9 笔，全部在 NYSE 时段缓冲内）；Hyperliquid 配置 2026-10-05—11-20：23 笔（xyz 股票永续 10 笔，全部在时段内）；两套配置都能以模拟盘启动并运行；Binance 配置只做了校验 |
 | v2.14（同一区间，资产类别） | 把 BTC 声明成 `us_equity`（NYSE 常规时段、开收盘 15 分钟缓冲、长假前平仓）：BTC 3 笔入场全部在 NYSE 时段缓冲内，2 笔在周末前以 `fw_session_gap` 平仓；未声明的 SOL 不受影响（9 笔，含美股休市时段的入场） |
 | v2.13（freqtrade 2026.10，同一区间） | 示例策略多空都做：base 10 笔（多 8、空 2），多单结果与 v2.12 相同（8 笔、−185.19 USDT）；止损离场的空单约 −1.03R；`fw_trade_direction` 设为 long / short 时只出现对应方向；10 笔的初始风险都有记录，`portfolio-verify` 完整复现 |
@@ -64,6 +68,56 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
   freqtrade 的同步请求不读系统代理和证书设置时会失败（本机专属附加配置里给 `ccxt_config` 加 `"requests_trust_env": true`，并设置
   `REQUESTS_CA_BUNDLE`；只在需要代理的机器上，不进仓库）。没有成交的交易 `close_profit` 由 0 改为空值（框架止损保护已按此处理）；
   custom data 的键改为不区分大小写的精确匹配；回测的最小 / 最大下单额按杠杆计算。回测缓存仍不含框架基类，研究脚本与测试一律 `--cache none`。
+- **默认开放所有入场方式（v2.20）**：`fw_entry.mode` 默认 auto，策略逐个信号选；所有配置的 `unfilledtimeout.entry` 改为 60 分钟（硬上限），
+  直接成交单 3 分钟未成交改由框架的 `check_entry_timeout` 撤单。风险（模型推断）：如果框架的撤单回调失效，直接成交单最多会挂到 60 分钟才由 freqtrade 撤掉
+  （回调本身出错时按撤单处理，已有测试）。
+- **阶段挂单止盈止损（v2.20 核对，未实现）**——已核验（freqtrade 2026.10 源码）：
+  - 每笔交易同一时刻只能有一张入场或离场挂单：`freqtradebot.py` 里 “TODO Remove to allow mul open orders”，下新单前 `handle_similar_open_order` 会撤掉价格或数量不同的旧单；
+  - 止损单只有一张（`create_stoploss_order` 按整笔仓位）；下离场单时 `cancel_stoploss_on_exchange(allow_nonblocking=True)`，
+    本模板用到的六家合约 `stoploss_blocks_assets = False`，所以挂着离场单时交易所止损单保留；
+  - 部分离场用 `adjust_trade_position` 返回负数；限价离场价由 `custom_exit_price` 决定。
+  - 结论：能做到“止盈分段依次挂限价减仓单（同一时刻一段）+ 每段成交后用 `custom_stoploss` 上移止损（例如保本）”；做不到“多段止盈同时挂在交易所”和“多张分段止损单”。
+    现在的分批止盈是价格到达 R 倍数后市价减仓，止损不随阶段移动。
+- **挂单入场（v2.19 新增）**：
+  - 已核验（2026-12-03，freqtrade 2026.10 源码与本环境实测）：`order_time_in_force` 含 PO 的只有 Binance、Bybit、Bitget（OKX、Hyperliquid 只有 GTC，Gate 是 GTC / IOC）；
+    freqtrade 回测会逐根 K 线调用 `check_entry_timeout`，框架的 `max_wait` 撤单在回测里生效；limit 模式的成交价不差于挂单价（按价格精度取整后最多差一个最小变动单位）；
+    maker 模式能以 OKX 模拟配置启动并读到订单簿。
+  - 回测的局限：K 线碰到挂单价就算成交（没有排队）；maker 模式在回测里等于 taker（没有订单簿）；只用一个手续费率；`fillthru` 把挂单价挪 0.1 个百分点近似“要穿过才成交”，
+    但成交价也随之更优 0.1%，结果仍略偏乐观（模型推断）。
+  - 实盘风险：挂单更容易部分成交（框架会撤剩余，实际仓位经常比计划小）；挂单在价格快速反向时容易成交（逆向选择）；挂单期间占用总风险预算和持仓名额。
+  - 未验证：maker / limit 模式在实盘或官方模拟盘的下单与撤单（没有凭据）。
+- **全市场交易对（v2.18 新增）**：
+  - 已核验（2026-12-03）：OKX 模拟配置过滤后 103 个交易对（含 TSLA、NVDA、AAPL、SPY、QQQ，不含 XAU、TENCENT、ANTHROPIC）；Hyperliquid 54 个；
+    OKX 模拟盘 144 个、Bitget 模拟盘 35 个（含 AAPL、TSLA、NVDA、GOOGL）、Gate 测试网 57 个、Hyperliquid 测试网 175 个；
+    Bitget 的股票等合约 `isRwa = YES`（BTC 为 NO），OKX instCategory 3 里混有港股、韩股、日股、A 股和未上市公司（ANTHROPIC、OPENAI、SPCX 等）。
+  - 模型推断：`DEFAULT_TRADFI_EXCLUDE` 按代码判断上市地，可能漏掉新上架的非美股，也可能误伤同名的加密货币（例如名单里的 ANT、ECHO 若是加密货币代码，
+    这些币也会被排除）。用 `s03ft sim pairs` 看实际列表，必要时改 `exclude` 和 `pair_blacklist`。
+  - 风险：小币种滑点大、止损跳空多；流动性阈值是示例值；`maint_margin_est` 没写的币按 2.5% 估计（比多数小币的真实档位宽松或接近，上线前要核对）；
+    相关性检查要为每个交易对拉日线，交易对多时启动和刷新更慢、请求更多；回测用的是现在的交易对列表（幸存者偏差）。
+  - 未验证：Binance、Bybit 的全市场列表（本环境 451 / 403）。
+- **官方模拟盘：Bitget / Bybit / Gate / OKX（v2.17 新增）**：
+  - 已核验（2026-12-03，本环境）：Gate 旧测试网域名 `fx-api-testnet.gateio.ws` 返回 502，新域名 `api-testnet.gateapi.io` 可用，五个币的 USDT 永续都在，
+    价格接近实盘但不同；OKX 模拟盘（带 `x-simulated-trading: 1`）永续 194 个、没有 HYPE；按配置建的 ccxt 对象签名后，OKX 请求带 `x-simulated-trading: 1`、
+    Bitget 请求带 `PAPTRADING: 1`；OKX、Bitget、Gate 配置都能让 freqtrade 启动，去掉切换开关或改回实盘地址时拒绝启动；Bybit 返回 403（地区限制），只做了离线核对。
+  - 来源方观点（用户提供的文档要点；本次文档页面因权限提示超时未能直接读取）：Bitget 切到 Demo 模式单独建 Demo API Key，REST 同域名加请求头
+    `paptrading: 1`，WebSocket 换 `wspap.bitget.com`；Bybit 独立 Demo 账户和 Key，REST `api-demo.bybit.com`，私有 WS `stream-demo.bybit.com`，订单只保留 7 天，
+    少数接口不支持；Gate 只有 TestNet，Key 在「Futures TestNet APIKeys」页签单独建，官方 SDK 默认仍指向旧域名；OKX 切 Demo Trading 建专门 Key，REST 同域名加
+    `x-simulated-trading: 1`，WebSocket 换 `wspap.okx.com:8443`，不支持充提。
+  - ccxt 4.5.95：Bybit `enable_demo_trading` 换到 `api-demo`（freqtrade 原生支持 `demo_trading`）；OKX `set_sandbox_mode` 加请求头；Bitget `sandboxMode` 在签名时加头
+    （ccxt 注释说明不再使用旧的 SUSDT-FUTURES 产品类型）；Gate `set_sandbox_mode` 的 REST 地址已是新域名，但 ccxt.pro 的部分 WebSocket 测试网地址仍是旧域名——所以一律关闭 WebSocket。
+  - freqtrade 2026.10 不认 OKX、Bitget、Gate 的模拟盘开关，本模板通过 `ccxt_config`（选项、请求头、地址）切换；freqtrade 自身的功能（杠杆档位、资金费）是否都在模拟盘可用未验证。
+  - 未验证：四家的下单、止损单、撤单（没有凭据）；Bybit 的任何调用。
+- **交易所官方模拟盘（v2.16 新增）**：
+  - 已核验（2026-12-03，本环境）：Hyperliquid 测试网公开接口可用，BTC、ETH、SOL、BNB、HYPE 都在交易，价格与主网不同（独立市场），没有 xyz 美股市场；
+    freqtrade 用测试网配置建出的 ccxt 对象只指向 `api.hyperliquid-testnet.xyz`、`sandboxMode = true`；Binance 配置建出的对象只指向 demo / 测试网主机；
+    用附加配置把 Hyperliquid 地址改回主网时，框架守卫让 freqtrade 拒绝启动。
+  - 来源方观点：Binance 文档 USDⓈ-M 测试环境 REST 为 `https://demo-fapi.binance.com`、WebSocket 为 `wss://demo-fstream.binance.com`；
+    Demo Trading 的 API Key 在开启 Demo Trading 后于 API 管理创建（Binance FAQ；文档没有明说这种 Key 只能用于 demo-fapi，这是推断）；
+    Hyperliquid 测试网领币要求地址在主网存过款，每次 1,000 测试 USDC；API 钱包只用于签名，文档建议不复用 API 钱包地址。
+  - freqtrade 2026.10 把 Binance 的 `supports_demo_trading` 设为 false，理由是 Demo Trading “是独立的市场，不是模拟的实盘市场”；本模板用 `_ft_has_params`
+    打开。ccxt 4.5.95 的 Binance demo WebSocket 合约地址是 `fstream.binancefuture.com`（与 Binance 文档的 demo-fstream 不一致），所以官方模拟盘一律关闭 WebSocket。
+  - 未验证：Binance Demo Trading 的任何调用（本环境 HTTP 451）；两个交易所的下单、止损单、撤单（没有凭据，按约束也不代为创建）。上线前先跑 `s03ft testnet check --online`，再小仓位观察日志。
+  - 风险：Hyperliquid 的签名需要私钥。只用测试网 API 钱包的私钥；如果误填主钱包私钥，即使守卫阻止了主网下单，私钥本身仍以明文存放在本机文件里。
 - **模拟盘与回测的交易所端口（v2.15 新增）**：
   - 已核验（2026-11-21，本环境）：Hyperliquid 公开接口可用，HIP-3 xyz 市场有 123 个在交易（股票、指数、商品、外汇），`XYZ-TSLA/USDC:USDC` 最高 20 倍、USDC 保证金；
     资金费每小时一条；OKX 永续 `instCategory` 1 = 加密货币 304 个、3 = 股票 233 个、4 = 商品 9 个，股票永续资金费 8 小时一次；

@@ -1,0 +1,102 @@
+{
+    "strategy": "MyStrategy",
+    "$schema": "https://schema.freqtrade.io/schema.json",
+    "max_open_trades": 3,
+    "stake_currency": "USDT",
+    "stake_amount": "unlimited",
+    "tradable_balance_ratio": 0.99,
+    "dry_run": false,
+    "fw_testnet_only": true,
+    "db_url": "sqlite:///user_data/tradesv3.testnet-bybit.sqlite",
+    "initial_state": "running",
+    "trading_mode": "futures",
+    "margin_mode": "isolated",
+    "fw_trade_direction": "both",
+    "fw_pair_directions": {},
+    "fw_asset_classes": {
+        "us_equity": {
+            "pairs": [],
+            "calendar": "nyse",
+            "calendar_params": {
+                "session": "regular",
+                "extra_closed_dates": [],
+                "extra_early_closes": []
+            },
+            "entry_after_open_min": 15,
+            "entry_before_close_min": 15,
+            "flat_before_close_min": 0,
+            "flat_before_gap": false,
+            "flat_before_gap_min": 30,
+            "events_file": "",
+            "events_required": false,
+            "events_max_age_days": 3,
+            "event_before_min": 1440,
+            "event_after_min": 60,
+            "flat_before_event": true,
+            "params": {},
+            "auto_tradfi": true,
+            "exclude_defaults": true,
+            "exclude": []
+        }
+    },
+    "fw_entry": {
+        "mode": "auto",
+        "max_wait_min": 60,
+        "taker_wait_min": 3,
+        "cancel_on_opposite_signal": true,
+        "limit_fallback": "skip"
+    },
+    "liquidation_buffer": 0.05,
+    "cancel_open_orders_on_exit": false,
+    "unfilledtimeout": {
+        "entry": 60,
+        "exit": 10,
+        "exit_timeout_count": 0,
+        "unit": "minutes"
+    },
+    "entry_pricing": {
+        "price_side": "other",
+        "use_order_book": true,
+        "order_book_top": 1,
+        "price_last_balance": 0.0
+    },
+    "exit_pricing": {
+        "price_side": "other",
+        "use_order_book": true,
+        "order_book_top": 1
+    },
+    "order_types": {
+        "entry": "limit",
+        "exit": "market",
+        "emergency_exit": "market",
+        "force_exit": "market",
+        "force_entry": "market",
+        "stoploss": "market",
+        "stoploss_on_exchange": true,
+        "stoploss_on_exchange_interval": 60,
+        "stoploss_price_type": "mark"
+    },
+    "exchange": {
+        "name": "bybit",
+        "key": "",
+        "secret": "",
+        "pair_whitelist": [],
+        "pair_blacklist": [
+            "(ADVANTEST|ANT|ANTD|ANTHROPIC|ANTO|B200|BHARTIARTL|BRENTOIL|BYD|BZ|CAMBRICON|CL|COPPER|CSOPSAMSUNG2L|CSOPSK2LHKD|CSOPSKHYNIX2L|CSOPSS2LHKD|CXMT|DOOSBOT|DOOSENER|DXY|ECHO|ELICE|EUR|EURUSD|FASTRETAILING|GBP|GBPUSD|GIGADEV|GIGADEVICE|GOLD|GOLDJM|H100|HANMI|HDFCBANK|HINDUNILVR|HO|HONHAI|HSI|HYUNDAI|ICICIBANK|ITC|JIO|JMKE|JP225|JPMUFG|JPSONY|JPY|KAKAO|KBFG|KBHKD|KIA|KIOXIA|KR200|KSTR|KUAISHOU|LASERTEC|LENOVOHKD|LGELECTRONICS|LGENERGY|LT|MEDIATEK|MEITUAN|MINIMAX|MINIMAXHKD|MOONSHOT|MURATA|NANYA|NATGAS|NAVER|NCLD|NG|NIFTY|OPENAI|PALLADIUM|PAXG|PLATINUM|POLYMARKET|POPMART|PURRDAT|RELIANCE|SAMSUNG|SAMSUNGEM|SBIN|SHEIN|SHEINHKD|SILVER|SKHX|SKHY|SKHYNIX|SMIC|SMSN|SOFTBANK|SPCX|SSBIOLOGICS|SUMIELEC|TAIYOYUDEN|TCS|TENCENT|TENCENTHKD|TOKYOEL|TOYOTA|TWASX|TWDELTA|TWTSM|TWUMC|UNITREE|USDBRL|USDJPY|WALSIN|WINBOND|WUXIBIO|XAG|XAU|XAUT|XCU|XIAOMI|XIAOMIHKD|XPD|XPT|YAGEO|ZCSH|ZHIPU|ZHIPUHKD|ZHONGJI)/.*"
+        ],
+        "enable_ws": false,
+        "demo_trading": true
+    },
+    "pairlists": [
+        {
+            "method": "VolumePairList",
+            "number_assets": 1000,
+            "sort_key": "quoteVolume",
+            "refresh_period": 1800
+        }
+    ],
+    "bot_name": "s03-testnet-bybit",
+    "internals": {
+        "process_throttle_secs": 5
+    }
+}

@@ -218,6 +218,7 @@ def trade_cfg_checks(add, cf: Path, monitor_toml: Path) -> None:
     add(f"{cf.name} 按交易对的方向只写了白名单里的交易对", not extra, f"不在白名单：{extra}" if extra else "")
     add(f"{cf.name} 的交易对白名单不为空", bool(wl), ", ".join(wl))
     asset_class_checks(add, cf, cfg, wl)
+    entry_checks(add, cf, cfg, HOME)
     try:
         import tomllib
 
@@ -226,6 +227,16 @@ def trade_cfg_checks(add, cf: Path, monitor_toml: Path) -> None:
         return
     add(f"监控的交易对与 {cf.name} 白名单一致（{monitor_toml.name}）", sorted(mp) == sorted(wl),
         "" if sorted(mp) == sorted(wl) else f"只在白名单：{sorted(set(wl) - set(mp))}；只在监控：{sorted(set(mp) - set(wl))}")
+
+
+def entry_checks(add, cf, cfg: dict, home) -> None:
+    """入场下单方式（v2.19）：fw_entry 取值、unfilledtimeout 不小于挂单等待时间、post-only 与交易所 / 模式匹配。"""
+    sys.path.insert(0, str(home / "user_data" / "strategies"))
+    import fw_entry as E
+
+    probs = E.config_problems(cfg)
+    mode = ((cfg.get("fw_entry") or {}).get("mode") or "taker")
+    add(f"{cf.name} 的入场下单方式设置有效（{mode}）", not probs, "；".join(probs))
 
 
 def asset_class_checks(add, cf: Path, cfg: dict, wl: list) -> None:
@@ -290,6 +301,10 @@ def cmd_doctor(a) -> int:
 
         for e in sim.EXCHANGES:
             sim.sim_checks(add, sim.config_path(HOME, e), HOME)
+        from s03ft import testnet                               # 官方模拟盘配置（v2.16，只查配置，不查凭据）
+
+        for e in testnet.EXCHANGES:
+            testnet.config_checks(add, testnet.config_path(HOME, e), HOME)
     for f in ("monitor/events_calendar.py", "monitor/run_monitor.py", "research/matrix.py"):
         add(f"{f} 存在", (HOME / f).exists())
     if not a.research:
@@ -430,6 +445,14 @@ def cmd_sim(a) -> int:
     return sim.cmd_sim(a, HOME, emit)
 
 
+def cmd_testnet(a) -> int:
+    """交易所官方模拟盘（v2.16，s03ft/testnet.py）。"""
+    sys.path.insert(0, str(HOME))
+    from s03ft import testnet
+
+    return testnet.cmd_testnet(a, HOME, emit)
+
+
 def cmd_test(a) -> int:
     return subprocess.run([sys.executable, "-m", "pytest", "-q", str(HOME / "tests")], cwd=str(HOME)).returncode
 
@@ -479,6 +502,9 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import sim
 
     sim.add_parser(sub, cmd_sim)
+    from s03ft import testnet
+
+    testnet.add_parser(sub, cmd_testnet)
     return ap
 
 

@@ -7,7 +7,7 @@
 | 入场计划随订单保存（`enter_tag`）：定仓、杠杆、入场检查、成交后止损只读这一份计划 | `timeframe`（周期只由策略决定，配置里不要写）、`startup_candle_count` |
 | 止损护栏：按下单价检查距离在 `stop_min_pct`–`stop_max_pct`；成交后再按成交价检查，不合格立即离场 | |
 | 仓位：单笔风险（含成本与资金费预留）、名义价值 ≤ 1 倍权益 | `populate_indicators()`：指标 |
-| 杠杆：强平距离 ≥ 3 倍止损距离，且不超过上限与交易所上限 | `populate_entry_trend()`：`enter_long` 或 `enter_short`、`fw_stop`（绝对止损价）、可选 `fw_entry_cap` |
+| 杠杆：强平距离 ≥ 3 倍止损距离，且不超过上限与交易所上限 | `populate_entry_trend()`：`enter_long` 或 `enter_short`、`fw_stop`（绝对止损价）、可选 `fw_entry_cap`、`fw_entry_price`（v2.19，挂单价）、`fw_entry_mode`（v2.20，这一笔的下单方式） |
 | 交易方向：按配置 `fw_trade_direction` / `fw_pair_directions` 清掉不允许方向的信号，下单前再查一次 | |
 | 入场前检查：事件窗口、事件日历有效性、新闻守卫、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |
@@ -59,6 +59,24 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   个股事件按代码匹配，HIP-3 的部署方前缀会去掉（`XYZ-TSLA` 也匹配 `TSLA`）。
 - **模拟专用配置（v2.15）**：配置里 `"fw_sim_only": true` 时，`bot_start` 在实盘模式或 `dry_run = false` 时报错，机器人不能启动。
   `user_data/config-sim-{binance,okx,hyperliquid}.json` 都带这个标记，由 `s03ft sim` 使用（`s03ft/sim.py`）。
+- **自动归类（v2.18，`fw_assets.auto_class`）**：类别打开 `auto_tradfi` 时，`asset_class(pair)` 先看 `pairs` 的显式声明，再用 `dp.market(pair)`
+  判断交易所是否标为 TradFi，且代码（含去掉 HIP-3 前缀后的代码）不在 `DEFAULT_TRADFI_EXCLUDE`（`exclude_defaults`）和 `exclude`（正则）里，满足就归到这个类别。
+  只能有一个类别打开它。被排除的 TradFi 合约不属于任何类别，入场检查照旧拒绝（fail-closed）。
+- **入场下单方式（v2.19，`fw_entry.py`；v2.20 默认 auto）**：配置 `fw_entry.mode` = auto / taker / maker / limit。auto 时每个信号的方式由
+  `fw_entry.effective_mode`决定：信号行 `fw_entry_mode`（存进计划的 `m=`），没写时有挂单价 → limit，否则 → taker；
+  撤单规则也按每笔订单实际的方式（直接成交单 `taker_wait_min` 后由框架撤单）。`custom_entry_price` 按模式定挂单价（maker 读
+  `dp.orderbook(pair, 1)` 的同侧最优价，回测里没有订单簿时用 freqtrade 的价格；limit 读计划里的 `e=` 挂单价），都不超过 `fw_entry_cap`。
+  freqtrade 先算价格、再按这个价格调用 `leverage` 和 `custom_stake_amount`，所以定仓和止损护栏都按挂单价。`check_entry_timeout` 在部分成交规则之后
+  调用 `_pending_entry_cancel`（`fw_entry.cancel_reason`）：挂满 `max_wait_min`、最新收盘价穿过计划止损、反向信号、入场闸门（事件窗口、
+  `_asset_block`、新闻守卫）都撤单；检查本身出错也撤单。回测里同样逐根 K 线调用。`bot_start` 校验 `fw_entry` 与 `unfilledtimeout`、`order_time_in_force` 的一致性。
+  计划标签增加 `e=`（挂单价），`decode_plan` 兼容旧标签，用户标签里可以有 `|`。
+- **官方模拟盘守卫（v2.16，`fw_venue.py`）**：配置 `"fw_testnet_only": true` 时，`bot_start` 和 `confirm_trade_entry` 读取 `dp._exchange`
+  的 `_api` 与 `_api_async`（freqtrade 实际使用的 ccxt 对象），检查 `urls["api"]` 里每个主机都在 `TESTNET_HOSTS` 白名单里；Hyperliquid 还要求
+  `options["sandboxMode"]` 为 true（ccxt 按它决定签名用测试网还是主网的链标识）；`_exchange_ws` 必须为空（WebSocket 关闭）。不满足：启动报错、入场拒绝。
+  拿不到交易所对象也按不满足处理。回测 / hyperopt 不下单，不检查。
+  v2.17 起规则按交易所（`fw_venue.RULES`）：独立域名的交易所（Binance、Bybit、Gate、Hyperliquid）查主机白名单；同域名的 OKX、Bitget 查主机是正式域名
+  **且**带切换开关（OKX：`headers["x-simulated-trading"] == "1"` 与 `sandboxMode`；Bitget：`sandboxMode`，ccxt 签名时据此加 `PAPTRADING: 1`）。
+  WebSocket 地址（ws:// / wss://）不在检查范围内，因为 WebSocket 必须关闭。
 - **框架止损保护（v2.10）**：freqtrade 的 StoplossGuard 只统计 `stop_loss`、`stoploss_on_exchange`、`trailing_stop_loss`、`liquidation`，
   框架以 `custom_exit` 发出的 `fw_stop_crossed`、`fw_invalid_stop:*` 不计数。框架在入场检查里按同样的参数（`stop_guard_trades` 6 次、
   `stop_guard_lookback_min` 7 天、`stop_guard_duration_min` 1 天，示例值，与 protections 共用）把两类合并计数：最近一笔止损类亏损离场

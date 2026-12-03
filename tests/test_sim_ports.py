@@ -36,10 +36,14 @@ def test_sim_configs_are_simulation_only_and_keyless(e):
     assert not any(c["exchange"].get(k) for k in sim.SECRET_FIELDS)
     assert c["trading_mode"] == "futures" and c["margin_mode"] == "isolated"
     cls = A.parse_classes(c)["us_equity"]
-    wl = c["exchange"]["pair_whitelist"]
-    assert cls["pairs"] and set(cls["pairs"]) <= set(wl) and cls["calendar"] == "nyse"
-    crypto = [p for p in wl if p not in cls["pairs"]]
-    assert [p.split("/")[0] for p in crypto] == ["BTC", "ETH", "SOL", "BNB", "HYPE"]
+    # v2.18：全市场（动态列表 + 流动性过滤），股票合约自动归到 us_equity
+    assert c["exchange"]["pair_whitelist"] == [] and cls["pairs"] == [] and cls["auto_tradfi"] is True
+    assert cls["calendar"] == "nyse" and cls["exclude_defaults"] is True
+    pl = c["pairlists"]
+    assert pl[0]["method"] == "VolumePairList" and pl[0]["min_value"] > 0 and pl[0]["number_assets"] >= 1000
+    assert {"method": "AgeFilter", "min_days_listed": 30} in pl
+    assert any(f["method"] == "SpreadFilter" for f in pl) is (e != "hyperliquid")     # Hyperliquid 行情没有买卖价
+    assert c["exchange"]["pair_blacklist"] == A.blacklist_patterns(prefixes=("XYZ-",) if e == "hyperliquid" else ("",))
     out = []
     sim.sim_checks(lambda n, ok, d="": out.append(ok), sim.config_path(ROOT, e), ROOT)
     assert all(out)
@@ -65,7 +69,7 @@ def test_binance_stock_pairs_exist_in_freqtrade_tiers():
     import freqtrade
 
     tiers = json.loads((Path(freqtrade.__file__).parent / "exchange" / "binance_leverage_tiers.json").read_text("utf-8"))
-    for p in A.parse_classes(load("binance"))["us_equity"]["pairs"]:
+    for p in ("TSLA/USDT:USDT", "NVDA/USDT:USDT", "AAPL/USDT:USDT", "SPY/USDT:USDT", "QQQ/USDT:USDT"):
         assert p in tiers, p
 
 
@@ -121,13 +125,25 @@ def _has_data(e, pairs):
     return all((d / f"{p.replace('/', '_').replace(':', '_')}-15m-futures.feather").exists() for p in pairs)
 
 
-@pytest.mark.parametrize("e,timerange", [("okx", "20261001-20261120"), ("hyperliquid", "20261005-20261120")])
+FIXED = {"okx": [f"{x}/USDT:USDT" for x in ("BTC", "ETH", "SOL", "BNB", "HYPE", "TSLA", "NVDA", "AAPL", "SPY", "QQQ")],
+         "hyperliquid": [f"{x}/USDC:USDC" for x in ("BTC", "ETH", "SOL", "BNB", "HYPE")]
+         + [f"XYZ-{x}/USDC:USDC" for x in ("TSLA", "NVDA", "AAPL", "SP500", "XYZ100")]}
+
+
+@pytest.mark.parametrize("e,timerange", [("okx", "20261001-20261120"), ("hyperliquid", None)])
 def test_sim_backtest_real_freqtrade(tmp_path, e, timerange):
-    """真实 freqtrade 回测：加密货币与美股永续都能跑；美股永续的入场都在 NYSE 时段缓冲内。需要本地数据（s03ft sim data）。"""
-    wl = load(e)["exchange"]["pair_whitelist"]
+    """真实 freqtrade 回测：加密货币与美股永续都能跑；美股永续的入场都在 NYSE 时段缓冲内。需要本地数据（s03ft sim data）。
+    Hyperliquid 只有最近约 5000 根 15m K 线，窗口随时间后移：区间按本地数据的起点算（v2.16）。日线需要 50 天以上（--prepend）。
+    v2.18：配置是全市场动态列表，股票不再逐个声明——这里用固定的 10 个交易对（回测不支持动态列表，s03ft sim 也是这样换的），
+    股票合约靠 auto_tradfi 按交易所元数据自动归到 us_equity，所以时段检查同时验证了自动归类。"""
+    wl = FIXED[e]
     if shutil.which("freqtrade") is None or not _has_data(e, wl):
         pytest.skip(f"需要 freqtrade 与本地 {e} 数据：s03ft sim data --exchange {e}")
-    cmd = ["freqtrade", "backtesting", "-c", str(sim.config_path(ROOT, e)), "--strategy", "SmaCrossExample",
+    if timerange is None:
+        first = pd.read_feather(ROOT / "user_data" / "data" / e / "futures" / "BTC_USDC_USDC-15m-futures.feather")["date"].min()
+        timerange = f"{(first + pd.Timedelta(days=3)):%Y%m%d}-"
+    over = sim.static_overlay(tmp_path, e, wl)
+    cmd = ["freqtrade", "backtesting", "-c", str(sim.config_path(ROOT, e)), "-c", str(over), "--strategy", "SmaCrossExample",
            "--strategy-path", "examples/strategies", "--timerange", timerange, "--export", "trades",
            "--backtest-directory", str(tmp_path), "--cache", "none"]
     if os.environ.get("S03_FT_EXTRA_CONFIG"):

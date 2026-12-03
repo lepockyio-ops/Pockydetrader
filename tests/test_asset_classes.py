@@ -209,3 +209,67 @@ def test_doctor_asset_class_checks(tmp_path):
     res = {n: ok for n, ok, _ in run(missing)}
     assert [ok for n, ok in res.items() if "白名单" in n] == [False]
     assert [ok for n, ok in res.items() if "个股事件" in n] == [False]
+
+
+# ------------------------------------------------------------------ v2.18：全市场 + 自动归类
+AUTO = {"fw_asset_classes": {"us_equity": {"pairs": [], "calendar": "nyse", "auto_tradfi": True, "events_required": False,
+                                           "entry_after_open_min": 15, "entry_before_close_min": 15}}}
+MARKETS = {
+    "TSLA/USDT:USDT": {"info": {"instCategory": "3"}},           # OKX 股票
+    "XAU/USDT:USDT": {"info": {"instCategory": "4"}},            # OKX 商品
+    "TENCENT/USDT:USDT": {"info": {"instCategory": "3"}},        # OKX 港股
+    "AAPL/USDT:USDT": {"info": {"isRwa": "YES"}},                # Bitget RWA
+    "XYZ-TSLA/USDC:USDC": {"info": {"hip3": True}},
+    "XYZ-GOLD/USDC:USDC": {"info": {"hip3": True}},
+    "BTC/USDT:USDT": {"info": {"instCategory": "1"}},
+}
+
+
+def auto_strat(extra=None):
+    cfg = json.loads(json.dumps(AUTO))
+    cfg["fw_asset_classes"]["us_equity"].update(extra or {})
+    s = strat(config=cfg)
+    s.dp.market = lambda p: MARKETS.get(p)
+    return s
+
+
+@pytest.mark.parametrize("pair,cls", [("TSLA/USDT:USDT", "us_equity"), ("AAPL/USDT:USDT", "us_equity"),
+                                      ("XYZ-TSLA/USDC:USDC", "us_equity"), ("XAU/USDT:USDT", None),
+                                      ("TENCENT/USDT:USDT", None), ("XYZ-GOLD/USDC:USDC", None), ("BTC/USDT:USDT", None)])
+def test_auto_tradfi_classification(pair, cls):
+    assert auto_strat().asset_class(pair) == cls
+
+
+def test_auto_classified_stocks_follow_nyse_and_excluded_tradfi_is_rejected():
+    s = auto_strat()
+    assert confirm(s, MON_1500, pair="TSLA/USDT:USDT") and not confirm(s, SAT, pair="TSLA/USDT:USDT")
+    assert not confirm(s, MON_1500, pair="XAU/USDT:USDT")            # 排除的 TradFi：不属于任何类别 → 拒绝
+    assert not confirm(s, MON_1500, pair="TENCENT/USDT:USDT")
+    assert confirm(s, SAT, pair="BTC/USDT:USDT")                     # 加密货币照常 24x7
+
+
+def test_exclude_list_and_overrides():
+    s = auto_strat({"exclude": ["TS.A"]})                            # 追加的正则
+    assert s.asset_class("TSLA/USDT:USDT") is None
+    s = auto_strat({"exclude_defaults": False})                      # 关掉默认名单：港股也会按 NYSE 处理（自担风险）
+    assert s.asset_class("TENCENT/USDT:USDT") == "us_equity"
+    s = auto_strat({"pairs": ["XAU/USDT:USDT"], "calendar": "24x7"})  # 显式声明优先于排除名单
+    assert s.asset_class("XAU/USDT:USDT") == "us_equity"
+
+
+def test_auto_tradfi_config_errors():
+    two = {"fw_asset_classes": {"a": {"auto_tradfi": True}, "b": {"auto_tradfi": True}}}
+    with pytest.raises(ValueError, match="只能有一个"):
+        strat(config=two).bot_start()
+    import re as _re
+    with pytest.raises(_re.error):
+        A.parse_classes({"fw_asset_classes": {"a": {"exclude": ["("]}}})
+
+
+def test_blacklist_patterns_with_freqtrade_expansion():
+    from freqtrade.plugins.pairlist.pairlist_helpers import expand_pairlist
+
+    avail = ["XAU/USDT:USDT", "XAUT/USDT:USDT", "TENCENT/USDT:USDT", "TSLA/USDT:USDT", "BTC/USDT:USDT", "GOLDEN/USDT:USDT",
+             "XYZ-GOLD/USDC:USDC", "XYZ-TSLA/USDC:USDC"]
+    hit = set(expand_pairlist(A.blacklist_patterns(), avail)) | set(expand_pairlist(A.blacklist_patterns(prefixes=("XYZ-",)), avail))
+    assert hit == {"XAU/USDT:USDT", "XAUT/USDT:USDT", "TENCENT/USDT:USDT", "XYZ-GOLD/USDC:USDC"}
