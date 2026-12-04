@@ -46,6 +46,7 @@ from freqtrade.strategy import IStrategy, stoploss_from_absolute
 import fw_assets as A                                  # v2.14：资产类别（美股永续等非 24/7 标的）
 import fw_venue as V                                   # v2.16：官方模拟盘守卫
 import fw_entry as E                                   # v2.19：入场下单方式（taker / maker / limit）
+import fw_ops as O                                     # v2.21：版本快照、执行记录、总开关
 from fw_sessions import make_calendar
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,10 @@ FW_DEFAULTS = {
     "stop_guard_trades": 6,
     "stop_guard_lookback_min": 7 * 1440,
     "stop_guard_duration_min": 1440,
+    # 交易所端止损单缺失（v2.21，审计 H3）：实盘开着交易所端止损时，有持仓却没有挂着的止损单超过这么多秒，框架以
+    # fw_no_exchange_stop 市价离场（示例值）。freqtrade 下止损单遇到网络错误、限频、维护时只记日志、下一轮再试，
+    # 而且实盘不再做本地止损检查，这段时间仓位没有止损。
+    "stop_missing_exit_sec": 60,
 }
 
 # 研究方案可以覆盖的参数（v2.8）：由研究脚本通过环境变量 S03_RESEARCH_OVERRIDES（JSON）传入，
@@ -110,7 +115,7 @@ DEFAULT_RESEARCH_STRESS = ("cost2x", "delay1", "stopslip")
 RESEARCH_RUNMODES = ("backtest", "hyperopt")
 # 止损类离场原因：freqtrade 自带的 + 框架的（v2.10）。研究的 stopslip 压力与框架止损保护都按这一份分类。
 ENGINE_STOP_EXITS = ("stop_loss", "stoploss_on_exchange", "trailing_stop_loss", "liquidation")
-FW_STOP_EXIT_PREFIXES = ("fw_stop_crossed", "fw_invalid_stop")
+FW_STOP_EXIT_PREFIXES = ("fw_stop_crossed", "fw_invalid_stop", "fw_no_exchange_stop")   # v2.21：止损单缺失离场也算止损类
 
 
 def is_stop_exit(reason) -> bool:
@@ -280,6 +285,42 @@ class FrameworkStrategy(IStrategy):
         apis = [a for a in (getattr(ex, "_api", None), getattr(ex, "_api_async", None)) if a is not None]
         return V.venue_problems((cfg.get("exchange") or {}).get("name"), apis, getattr(ex, "_exchange_ws", None) is not None)
 
+    def version_info(self, refresh: bool = False) -> dict:
+        """代码文件哈希与最终生效参数（v2.21）。启动时计算一次并缓存。"""
+        if refresh or getattr(self, "_fw_snap", None) is None:
+            import inspect
+
+            try:
+                sf = inspect.getfile(type(self))
+            except (TypeError, OSError):
+                sf = None
+            self._fw_snap = O.version_snapshot(sf, self.fw, getattr(self, "config", None) or {})
+        return self._fw_snap
+
+    def _live_exchange_stop(self) -> bool:
+        """实盘（非 dry-run、非回测）且开着交易所端止损：这时 freqtrade 不做本地止损检查，止损只靠交易所上的止损单。"""
+        cfg = getattr(self, "config", None) or {}
+        return (cfg.get("dry_run") is False and bool((self.order_types or {}).get("stoploss_on_exchange"))
+                and self._runmode() not in RESEARCH_RUNMODES)
+
+    def _kill_state(self) -> dict:
+        cfg = getattr(self, "config", None) or {}
+        ks = O.kill_settings(cfg)
+        if not ks["enabled"] or self._runmode() in RESEARCH_RUNMODES:
+            return {}
+        return O.load_kill_state(O.kill_state_path(cfg, ks))
+
+    def _equity_with_upnl(self) -> float:
+        """当前权益估计 = freqtrade 的可用资金（余额 + 占用保证金）+ 持仓按最新收盘价计算的浮动盈亏（v2.21）。"""
+        eq = float(self.wallets.get_total_stake_amount())
+        for t in Trade.get_trades_proxy(is_open=True):
+            if not t.amount:
+                continue
+            df, _ = self.dp.get_analyzed_dataframe(t.pair, self.timeframe)
+            if df is not None and not df.empty:
+                eq += float(t.calc_profit(float(df["close"].iloc[-1])))
+        return eq
+
     def _market(self, pair: str) -> dict | None:
         dp = getattr(self, "dp", None)
         fn = getattr(dp, "market", None)
@@ -361,6 +402,14 @@ class FrameworkStrategy(IStrategy):
         ep = E.config_problems(cfg)                        # v2.19：入场下单方式
         if ep:
             raise ValueError("入场下单方式设置有问题：" + "；".join(ep))
+        ks = O.kill_settings(cfg)                          # v2.21：总开关（可选，默认关闭）；取值无效时报错
+        if ks["enabled"]:
+            logger.warning("总开关已启用：当日权益回撤 ≥ %s%% 时全部平仓并停止开仓（状态文件 %s）",
+                           ks["daily_dd_pct"], O.kill_state_path(cfg, ks))
+        snap = self.version_info(refresh=True)             # v2.21：代码与生效参数的哈希
+        logger.info("框架版本：代码 %s，参数 %s；文件 %s", snap["code_hash"][:12], snap["params_hash"][:12],
+                    {k: (v or "")[:12] for k, v in snap["code"].items()})
+        logger.info("最终生效参数：%s", json.dumps(snap["params"], ensure_ascii=False, sort_keys=True, default=str))
         logger.info("入场下单方式：%s", self.entry_settings()["mode"])
         tp = self._testnet_problems()
         if tp:
@@ -630,6 +679,10 @@ class FrameworkStrategy(IStrategy):
         if self.is_template:
             return False
         short = side == "short"
+        ks = self._kill_state()
+        if ks.get("killed"):
+            logger.info("总开关已触发（%s）：拒绝入场：%s", ks.get("reason"), pair)
+            return False
         tp = self._testnet_problems()
         if tp:
             logger.error("官方模拟盘守卫：拒绝入场：%s（%s）", pair, "；".join(tp))
@@ -645,6 +698,19 @@ class FrameworkStrategy(IStrategy):
             return False
         if emode == "limit" and ecfg["limit_fallback"] == "skip" and not (plan and plan.get("entry")):
             logger.info("limit 模式：信号没有 fw_entry_price，不下单：%s", pair)
+            return False
+        # v2.21（审计 H2）：freqtrade 实盘会把 custom_entry_price 夹到对手价 ± custom_price_max_distance_ratio 以内（回测不夹），
+        # 夹过的价格可能越过计划的入场价上限 / 下限。下单价越过计划边界 → 拒绝（回测里执行同一段，不产生行为分叉）。
+        tol = self.fw["stop_adopted_tol"]
+        bounds = [plan.get("cap")] if plan else []
+        if plan and emode == "limit":
+            bounds.append(plan.get("entry"))
+        for b in bounds:
+            if b and ((rate < b * (1 - tol)) if short else (rate > b * (1 + tol))):
+                logger.info("下单价 %s 越过计划边界 %s（freqtrade 价格夹取），拒绝入场：%s", rate, b, pair)
+                return False
+        if emode == "maker" and self._runmode() not in RESEARCH_RUNMODES and self._best_same_side(pair, side) is None:
+            logger.warning("maker 模式拿不到订单簿，不改成直接成交：拒绝入场：%s", pair)     # v2.21（审计 Low）
             return False
         cal_ok, cal_reason, times = self._calendar(current_time)
         if not cal_ok:
@@ -819,6 +885,26 @@ class FrameworkStrategy(IStrategy):
             self._watch_partial_entries(current_time, Trade.get_trades_proxy(is_open=True))
         except Exception:
             logger.exception("部分成交监测出错")
+        try:
+            self._update_kill_switch(current_time)
+        except Exception:                                   # noqa: BLE001
+            logger.exception("总开关检查出错")
+
+    def _update_kill_switch(self, now: datetime) -> None:
+        """总开关（v2.21，可选）：按当日起始权益计算回撤，超过阈值写入 killed（文件持久化，重启后仍生效）。"""
+        cfg = getattr(self, "config", None) or {}
+        ks = O.kill_settings(cfg)
+        if not ks["enabled"]:
+            return
+        path = O.kill_state_path(cfg, ks)
+        st, fired = O.update_kill_state(O.load_kill_state(path), self._equity_with_upnl(), now, ks["daily_dd_pct"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
+        os.replace(tmp, path)
+        if fired:
+            logger.critical("总开关触发：%s。全部持仓将以 fw_kill 市价离场，停止开仓；解除需要删除 %s 或把 killed 改成 false",
+                            st.get("reason"), path)
 
     def _watch_partial_entries(self, current_time: datetime, open_trades) -> list:
         """部分成交、撤单没完成的入场单（v2.9）：首次发现时间存进交易的 custom data（数据库，重启后不丢）；
@@ -928,6 +1014,17 @@ class FrameworkStrategy(IStrategy):
         trade.set_custom_data("init_stake", float(trade.stake_amount))
         trade.set_custom_data("init_amount", float(trade.amount))
         trade.set_custom_data("fw_init_risk", float(trade.amount) * abs(fill - float(stop)))   # 复盘 R 的分母（v2.10）
+        try:                                                # v2.21：版本与计划快照（记录失败不影响交易）
+            snap = self.version_info()
+            trade.set_custom_data("fw_version", json.dumps(O.short(snap), sort_keys=True))
+            try:
+                mode = E.effective_mode(self.entry_settings(), plan)
+            except ValueError:
+                mode = None
+            trade.set_custom_data("fw_plan", json.dumps(O.plan_snapshot(plan, mode, fw, snap["params_hash"]),
+                                                        ensure_ascii=False, sort_keys=True, default=str))
+        except Exception:                                   # noqa: BLE001
+            logger.exception("写版本 / 计划快照失败：%s", trade.pair)
         self._log_risk(trade, float(stop), "")
         return float(stop)
 
@@ -961,6 +1058,45 @@ class FrameworkStrategy(IStrategy):
     def order_filled(self, pair, trade, order, current_time, **kwargs) -> None:
         if order.ft_order_side == trade.entry_side:
             self._bind_stop(trade)
+        try:
+            self._record_execution(trade, order)
+        except Exception:                                   # noqa: BLE001  记录失败不影响交易
+            logger.exception("写执行记录失败：%s", pair)
+
+    def _record_execution(self, trade, order) -> None:
+        """执行质量（v2.21，建议 #6 轻量版）：信号价、下单价、成交价、止损价与滑点。写 custom data；设置 S03_EXEC_LOG 时追加 JSON 行。"""
+        side = getattr(order, "ft_order_side", None)
+        sp = trade.get_custom_data("stop_px")
+        sp = float(sp) if sp is not None else None
+        short = bool(getattr(trade, "is_short", False))
+        if side == trade.entry_side:
+            plan = decode_plan(getattr(trade, "enter_tag", None)) or {}
+            sig_close = None
+            if plan.get("t"):
+                df, _ = self.dp.get_analyzed_dataframe(trade.pair, self.timeframe)
+                if df is not None and not df.empty:
+                    row = df[df["date"] == pd.Timestamp(plan["t"], unit="s", tz="UTC")]
+                    sig_close = float(row["close"].iloc[0]) if len(row) else None
+            try:
+                mode = E.effective_mode(self.entry_settings(), plan)
+            except ValueError:
+                mode = None
+            rec = O.exec_record("entry", trade, order, {
+                "entry_mode": mode, "signal_close": sig_close, "plan_cap": plan.get("cap"), "plan_entry": plan.get("entry"),
+                "slip_vs_signal_pct": O.adverse_pct(short, sig_close, getattr(order, "safe_price", None), False),
+                "stop_px": sp, "params_hash": self.version_info()["params_hash"][:12]})
+            trade.set_custom_data("exec_entry", json.dumps(rec, ensure_ascii=False, default=str))
+        elif side in (trade.exit_side, "stoploss"):
+            rec = O.exec_record("exit", trade, order, {
+                "exit_reason": getattr(trade, "exit_reason", None), "stop_px": sp,
+                "slip_vs_stop_pct": O.adverse_pct(short, sp, getattr(order, "safe_price", None), True)
+                if side == "stoploss" or str(getattr(trade, "exit_reason", "") or "").startswith(("stop", "fw_stop", "fw_no_exchange_stop"))
+                else None,
+                "params_hash": self.version_info()["params_hash"][:12]})
+            trade.set_custom_data("exec_exit", json.dumps(rec, ensure_ascii=False, default=str))
+        else:
+            return
+        O.append_jsonl(os.environ.get("S03_EXEC_LOG", ""), rec)
 
     def custom_stoploss(self, pair, trade, current_time, current_rate, current_profit, after_fill,
                         **kwargs) -> float | None:
@@ -977,6 +1113,8 @@ class FrameworkStrategy(IStrategy):
     def _stop_adopted(self, trade, sp: float) -> bool:
         """引擎（和交易所端止损）是否已经采用框架止损：多单 trade.stop_loss 不低于 sp、空单不高于 sp（允许按价格精度取整的误差）。
         兜底止损多单在下方很远（−99% ÷ 杠杆）、空单在上方很远，都不算采用。"""
+        if self._live_exchange_stop() and not getattr(trade, "open_sl_orders", None):
+            return False          # v2.21（审计 H3）：交易所上没有挂着的止损单，不算采用；价格穿过时由 custom_exit 市价离场
         cur = getattr(trade, "stop_loss", None)
         if cur is None:
             return False
@@ -984,6 +1122,25 @@ class FrameworkStrategy(IStrategy):
         if getattr(trade, "is_short", False):
             return float(cur) <= sp * (1 + tol)
         return float(cur) >= sp * (1 - tol)
+
+    def _exchange_stop_missing(self, trade, sp, now) -> str | None:
+        """实盘开着交易所端止损时，有持仓却没有挂着的止损单：首次发现时间存进 custom data，超过 stop_missing_exit_sec
+        返回 fw_no_exchange_stop（v2.21，审计 H3）。止损单重新挂上后清除计时。"""
+        if sp is None or not self._live_exchange_stop() or not getattr(trade, "has_open_position", bool(trade.amount)):
+            return None
+        if getattr(trade, "open_sl_orders", None):
+            if trade.get_custom_data("sl_missing_since"):
+                trade.set_custom_data("sl_missing_since", "")
+            return None
+        since = trade.get_custom_data("sl_missing_since")
+        now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        if not since:
+            trade.set_custom_data("sl_missing_since", now.isoformat())
+            logger.error("%s 有持仓但交易所上没有挂着的止损单：%s 秒内没补上就市价离场", trade.pair, self.fw["stop_missing_exit_sec"])
+            return None
+        if (now - datetime.fromisoformat(str(since))).total_seconds() >= float(self.fw["stop_missing_exit_sec"]):
+            return "fw_no_exchange_stop"
+        return None
 
     def _stop_crossed(self, trade, sp: float | None, rate: float) -> bool:
         """价格已经到达或穿过框架止损，而引擎还没采用这个止损（首次绑定前价格已跌破、重启恢复、成交确认延迟）。
@@ -1038,9 +1195,17 @@ class FrameworkStrategy(IStrategy):
         return None
 
     def custom_exit(self, pair, trade, current_time, current_rate, current_profit, **kwargs):
+        try:
+            if self._kill_state().get("killed"):          # v2.21（审计 M3）：总开关触发后全部市价离场
+                return "fw_kill"
+        except ValueError:
+            logger.exception("总开关设置无效")
         sp = self._bind_stop(trade)
         if sp is None and trade.get_custom_data("fw_invalid"):
             return f"fw_invalid_stop:{trade.get_custom_data('fw_invalid')}"
+        miss = self._exchange_stop_missing(trade, sp, current_time)
+        if miss:
+            return miss
         if self._stop_crossed(trade, sp, current_rate):
             if not trade.get_custom_data("stop_crossed_at"):
                 trade.set_custom_data("stop_crossed_at", current_time.isoformat())

@@ -70,7 +70,15 @@ VARIANTS = {                                    # 方案 → (框架参数覆盖
     # v2.19：挂单模式（maker / limit）的成交压力——挂单价往更难成交的方向挪 0.1 个百分点（示例值），近似“价格要穿过挂单价才成交”
     "fillthru": ({"research_limit_penetration_pct": 0.1}, []),
 }
-FINGERPRINT_ENV = ("FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS")
+FINGERPRINT_ENV = ("FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
+                   "S03_TIMEFRAME_DETAIL", "S03_LIVE_CONFIG")
+
+
+def timeframe_detail() -> str | None:
+    """回测的撮合明细周期（v2.21，审计 M1）：默认 1m。主周期 K 线撮合模拟不出 3 分钟的撤单窗口和盘中止盈 / 止损。
+    S03_TIMEFRAME_DETAIL=none 关闭（不推荐；关闭时研究结果偏乐观）。"""
+    v = os.environ.get("S03_TIMEFRAME_DETAIL", "1m").strip()
+    return None if v.lower() in ("", "none", "off", "0") else v
 RUN_VARIANTS = {"cost2x", "delay1", "fillthru"}  # 需要单独回测的压力方案
 POST_HOC = {"stopslip"}                         # 由 base 的逐笔记录事后计算的压力方案
 PORTFOLIO = RES / "portfolio"
@@ -214,12 +222,19 @@ def fingerprint() -> dict:
     return parts
 
 
-def entry_mode() -> str:
-    """研究所用配置的入场下单方式（v2.19，fw_entry.mode；没写 = taker）。"""
+def entry_mode(path: str | None = None) -> str:
+    """配置的入场下单方式（v2.19，fw_entry.mode；v2.20 起没写 = auto）。path 默认是研究所用配置。"""
     try:
-        return str((json.loads(Path(CONFIG).read_text("utf-8")).get("fw_entry") or {}).get("mode", "auto"))   # v2.20 默认 auto
+        return str((json.loads(Path(path or CONFIG).read_text("utf-8")).get("fw_entry") or {}).get("mode", "auto"))
     except (OSError, ValueError):
         return "taker"
+
+
+def live_entry_mode() -> str | None:
+    """实盘配置的入场下单方式（v2.21，审计 M2）：S03_LIVE_CONFIG，默认 /etc/s03/ft-config.json；不存在返回 None。
+    研究配置与实盘配置的入场方式不同时，按两者中更严格的要求决定 fillthru。"""
+    p = os.environ.get("S03_LIVE_CONFIG", "/etc/s03/ft-config.json")
+    return entry_mode(p) if p and Path(p).exists() else None
 
 
 def strategy_requirements() -> dict:
@@ -241,9 +256,10 @@ def strategy_requirements() -> dict:
 
             req = tuple(getattr(cls, "research_stress", fb.DEFAULT_RESEARCH_STRESS))
             waivers0 = dict(getattr(cls, "research_stress_waivers", None) or {})
-            mode = entry_mode()
-            if "fillthru" not in req and (mode in ("maker", "limit") or (
-                    mode == "auto" and len(str(waivers0.get("fillthru") or "").strip()) < 4)):
+            mode, live = entry_mode(), live_entry_mode()
+            modes = {mode} | ({live} if live else set())
+            if "fillthru" not in req and (modes & {"maker", "limit"} or (
+                    "auto" in modes and len(str(waivers0.get("fillthru") or "").strip()) < 4)):
                 req = req + ("fillthru",)                  # v2.19：挂单必须过成交压力；v2.20：auto 下只用直接成交的策略可写理由豁免
             unknown = set(req) - RUN_VARIANTS - POST_HOC
             if unknown:
@@ -258,7 +274,7 @@ def strategy_requirements() -> dict:
                 raise SystemExit(f"{name} 去掉了默认压力方案 {no_reason}，但 research_stress_waivers 里没有写理由")
             fp_ = {k: v for k, v in (getattr(cls, "framework_params", None) or {}).items() if k in fb.RESEARCH_KEYS}
             all_fw = {**fb.FW_DEFAULTS, **(getattr(cls, "framework_params", None) or {})}
-            return {"strategy": name, "required_stress": list(req),
+            return {"strategy": name, "required_stress": list(req), "entry_mode": mode, "live_entry_mode": live,
                     "stress_waivers": {v: str(waivers[v]) for v in dropped},
                     "stop_slip": float(getattr(cls, "research_stop_slip", 0.002)),
                     "timeframe": getattr(cls, "timeframe", None),
@@ -448,6 +464,8 @@ def run_freqtrade(variant: str, timerange: str, pairs: list[str] | None, outdir:
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = [freqtrade_bin(), "backtesting", *config_args(), *strategy_args(), "--timerange", timerange,
            "--enable-protections", "--cache", "none", "--export", "trades", "--backtest-directory", str(outdir), *args]
+    if timeframe_detail():
+        cmd += ["--timeframe-detail", timeframe_detail()]
     if pairs:
         cmd += ["-p", *pairs]
     risk_log = outdir / "risk.jsonl"
@@ -583,7 +601,8 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
 
 
 # 数据缺口判定（v2.8，示例值）：(最长允许的缺口 = 周期 × 倍数, 至少多长才算, 缺失比例上限)
-GAP_RULES = {"candles": (2.0, "4h", 0.005), "mark": (2.0, "4h", 0.005), "funding": (1.5, "0h", 0.0), "daily": (1.5, "0h", 0.0)}
+GAP_RULES = {"candles": (2.0, "4h", 0.005), "mark": (2.0, "4h", 0.005), "funding": (1.5, "0h", 0.0), "daily": (1.5, "0h", 0.0),
+             "detail": (2.0, "4h", 0.005)}
 
 
 def _tf_delta(tf: str):
@@ -612,6 +631,9 @@ def data_gaps(timerange: str, timeframe: str | None = None, data_dir: Path = Pat
     d = data_dir / exchange / "futures"
     kinds = [("资金费率", "funding", "*-funding_rate.feather", None), ("日线", "daily", "-1d-futures.feather", "1d"),
              ("标记价", "mark", "*-mark.feather", None)]
+    det = timeframe_detail()
+    if det and det != timeframe:                            # v2.21：撮合明细周期的数据也要齐全，缺了 freqtrade 会退回主周期撮合
+        kinds.append((f"{det} 撮合明细 K 线", "detail", f"-{det}-futures.feather", det))
     if timeframe:
         kinds.insert(0, (f"{timeframe} K 线", "candles", f"-{timeframe}-futures.feather", timeframe))
     ends: dict[str, dict[str, pd.Timestamp]] = {}

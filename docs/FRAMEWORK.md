@@ -62,6 +62,15 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
 - **自动归类（v2.18，`fw_assets.auto_class`）**：类别打开 `auto_tradfi` 时，`asset_class(pair)` 先看 `pairs` 的显式声明，再用 `dp.market(pair)`
   判断交易所是否标为 TradFi，且代码（含去掉 HIP-3 前缀后的代码）不在 `DEFAULT_TRADFI_EXCLUDE`（`exclude_defaults`）和 `exclude`（正则）里，满足就归到这个类别。
   只能有一个类别打开它。被排除的 TradFi 合约不属于任何类别，入场检查照旧拒绝（fail-closed）。
+- **运行安全（v2.21，外部审计）**：
+  - `_confirm_entry` 在计划解析后核对下单价不越过 `cap`（limit 方式还有 `entry`），容差 `stop_adopted_tol`；原因是 freqtrade 实盘的
+    `get_valid_price` 会把 `custom_entry_price` 夹到对手价 ± `custom_price_max_distance_ratio`，回测不夹。
+  - `_stop_adopted`：`_live_exchange_stop()`（`dry_run = false`、开着交易所端止损、非回测）时，`trade.open_sl_orders` 为空就不算采用。
+    `_exchange_stop_missing`：有持仓、没有挂着的止损单，首次发现记 `sl_missing_since`，超过 `stop_missing_exit_sec` 返回 `fw_no_exchange_stop`
+    （计入止损类离场 `FW_STOP_EXIT_PREFIXES`）。
+  - 总开关 `fw_ops`：`bot_loop_start` 按当日起始权益计算回撤并写状态文件；`custom_exit` 最先检查（`fw_kill`），`_confirm_entry` 拒绝入场。
+  - `version_info()`：代码文件 SHA-256 与最终生效参数（去掉凭据字段）的哈希，启动时记日志；`_bind_stop` 写 `fw_version`、`fw_plan`；
+    `order_filled` → `_record_execution` 写 `exec_entry` / `exec_exit`（回测里 freqtrade 同样调用 `order_filled`）。
 - **入场下单方式（v2.19，`fw_entry.py`；v2.20 默认 auto）**：配置 `fw_entry.mode` = auto / taker / maker / limit。auto 时每个信号的方式由
   `fw_entry.effective_mode`决定：信号行 `fw_entry_mode`（存进计划的 `m=`），没写时有挂单价 → limit，否则 → taker；
   撤单规则也按每笔订单实际的方式（直接成交单 `taker_wait_min` 后由框架撤单）。`custom_entry_price` 按模式定挂单价（maker 读

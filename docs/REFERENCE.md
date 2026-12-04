@@ -68,6 +68,18 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
   freqtrade 的同步请求不读系统代理和证书设置时会失败（本机专属附加配置里给 `ccxt_config` 加 `"requests_trust_env": true`，并设置
   `REQUESTS_CA_BUNDLE`；只在需要代理的机器上，不进仓库）。没有成交的交易 `close_profit` 由 0 改为空值（框架止损保护已按此处理）；
   custom data 的键改为不区分大小写的精确匹配；回测的最小 / 最大下单额按杠杆计算。回测缓存仍不含框架基类，研究脚本与测试一律 `--cache none`。
+- **外部审计 v2.20（v2.21 已修）**：
+  - H1 重启后 STOPPED：`config.json`、`ft-api.json` 没写 `initial_state`，freqtrade 默认 STOPPED（`freqtradebot.py:164-165`），只报心跳不跑交易循环。
+    已改为 `paused` 并加 `bot_stopped` 告警。注意：运行中的 MartinLukPullback（Binance Demo 配置）同样没写 `initial_state`，需要你在那套配置里自行补上。
+  - H2 价格夹取：实盘 `get_valid_price` 夹到 ±2%（`freqtradebot.py:2829-2836`），回测只夹到 K 线高低（`backtesting.py:1043-1061`）。已加计划边界核对。
+    审计说“成交得更多”不准确：夹过的价格（例如做多挂卖一 × 0.98）通常要回落才成交；但入场条件被违反、回测与实盘分叉成立。
+  - H3 止损单缺失：`create_stoploss_order` 遇 `ExchangeError` 只记日志（`freqtradebot.py:1623-1635`），实盘开着交易所端止损时不做本地止损检查
+    （`interface.py:1651-1653`）。已改为核对 `open_sl_orders` 并在缺失 60 秒后离场。限制：交易所故障时市价离场同样可能失败，freqtrade 每轮重试。
+  - M1 回测撮合粒度：已默认 `--timeframe-detail 1m`；代价是回测更慢、需要 1 分钟数据。
+  - M2 挂单压力：研究层原本已强制（`matrix.strategy_requirements` + 判定读运行清单），缺口是只看研究配置；现在同时看实盘配置。
+  - M3 总开关：已加，可选、默认关闭。自动全部平仓可能在最差价位成交，是否启用、阈值多少由你决定。
+  - Low：新闻守卫失效改为监控告警（框架仍放行）；maker 无订单簿改为拒绝入场；定仓权益不含浮动盈亏未改（偏差受 1.5% 总风险上限约束，
+    另乘 `tradable_balance_ratio` 0.99）；数值精度未改。
 - **默认开放所有入场方式（v2.20）**：`fw_entry.mode` 默认 auto，策略逐个信号选；所有配置的 `unfilledtimeout.entry` 改为 60 分钟（硬上限），
   直接成交单 3 分钟未成交改由框架的 `check_entry_timeout` 撤单。风险（模型推断）：如果框架的撤单回调失效，直接成交单最多会挂到 60 分钟才由 freqtrade 撤掉
   （回调本身出错时按撤单处理，已有测试）。

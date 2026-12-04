@@ -1,4 +1,4 @@
-# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.20 · 策略留空）
+# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.21 · 策略留空）
 
 这是一个基于 [freqtrade](https://www.freqtrade.io/) 2026.10、**不含交易策略的框架**，交易规则由你写成一个继承 `FrameworkStrategy` 的策略接入。框架已经提供：
 
@@ -111,6 +111,26 @@ freqtrade backtesting -c $S03_FT_CONFIG --strategy SmaCrossExample --strategy-pa
 - `"fw_pair_directions": {"HYPE/USDT:USDT": "long"}`：按交易对覆盖（没写的交易对用 `fw_trade_direction`）。
 - 不允许的方向：策略的信号在生成时就被清掉，下单前框架再查一次；取值无效时机器人启动报错，入场检查一律拒绝。回测也按这个设置执行。
 - 策略里用 `enter_long` / `enter_short` 写信号，止损写在 `fw_stop`：多单在入场价下方，空单在上方。
+
+**运行安全与记录（v2.21，按外部审计修正）**：
+- 重启后进入 **PAUSED**（`initial_state: paused`）：持仓照常管理，不开新仓，由你 `/start` 恢复；监控对“STOPPED 且有持仓”发 critical 告警。
+  模拟盘与官方模拟盘配置仍是 `running`（重启后自动恢复开仓）。
+- 下单价越过计划的入场价上限 / 下限（freqtrade 实盘会把自定义价格夹到对手价 ± `custom_price_max_distance_ratio` 以内，回测不夹）时拒绝入场；
+  配置里的这个比例调到 0.05。
+- 实盘开着交易所端止损时，交易所上没有挂着的止损单就不算“止损已生效”：价格穿过框架止损立即市价离场；止损单缺失超过 60 秒（`stop_missing_exit_sec`，示例值）
+  以 `fw_no_exchange_stop` 市价离场。dry-run 不受影响（freqtrade 在 dry-run 里自己做本地止损检查）。
+- 总开关（可选，默认关闭，阈值由你设定）：
+  ```json
+  "fw_kill_switch": {"enabled": true, "daily_dd_pct": 3.0, "state_file": "fw_kill.json"}
+  ```
+  当日（UTC）权益回撤 ≥ 阈值时，全部持仓以 `fw_kill` 市价离场、拒绝一切新开仓。状态写在 `user_data/fw_kill.json`，重启后仍生效；
+  只能由你删除这个文件（或把 `killed` 改成 false）解除。权益 = freqtrade 的可用资金 + 持仓按最新收盘价的浮动盈亏（估计值）。回测不使用。
+- maker 方式拿不到订单簿时拒绝入场（以前会悄悄改成直接成交）。新闻守卫文件过期或缺失时，框架照旧放行，监控发 `news_guard_stale` 告警。
+- 记录：启动日志打印代码文件哈希和最终生效参数（及其哈希）；每笔交易的 custom data 有 `fw_version`（代码 / 参数哈希）、`fw_plan`（完整计划、
+  实际下单方式、生效的风险参数）、`exec_entry` / `exec_exit`（信号价、下单价、成交价、止损价、滑点）。设置环境变量 `S03_EXEC_LOG=<路径>`
+  时同时追加 JSON 行，便于按币种和时段统计实际滑点与成交率。
+- 研究回测默认用 1 分钟撮合明细（`--timeframe-detail 1m`，`S03_TIMEFRAME_DETAIL=none` 可关闭，不推荐）；缺 1 分钟数据算数据缺口，判定最多“证据不足”。
+  研究配置与实盘配置（`S03_LIVE_CONFIG`，默认 `/etc/s03/ft-config.json`）的入场方式按更严格的一方决定是否必须过 `fillthru`。
 
 **入场下单方式：直接成交或挂单（v2.19；v2.20 起默认三种都开放，由策略逐个信号选）**：配置 `fw_entry`（用户设定）。
 

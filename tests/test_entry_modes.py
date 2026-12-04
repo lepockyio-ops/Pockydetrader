@@ -220,7 +220,9 @@ def test_auto_rejects_invalid_signal_mode_and_limit_without_price():
     s = strat(config=cfg("auto"))
     assert not s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="post"), "long")
     assert not s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="limit"), "long")
-    assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="maker"), "long")
+    assert not s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="maker"), "long")  # v2.21：拿不到订单簿
+    s.dp.orderbook = lambda p, n: {"bids": [[99.9, 1]], "asks": [[100.1, 1]]}
+    assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 99.9, "GTC", NOW, auto_tag(98.0, mode="maker"), "long")
 
 
 def test_auto_cancel_rules_follow_each_order():

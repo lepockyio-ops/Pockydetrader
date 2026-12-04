@@ -42,6 +42,7 @@ class MonitorConfig:
     poll_s: int = 10
     ref_every_s: int = 60
     webhook_port: int = 8766                                  # 接收 freqtrade 自带 webhook 的本机端口（0 = 不启用）
+    news_file: str = os.environ.get("S03_NEWS_FILE", "")      # v2.21：新闻守卫文件（与 freqtrade 的 S03_NEWS_FILE 相同）；空 = 不检查
     alerts: AlertConfig = field(default_factory=AlertConfig)
     openclaw: OpenClawConfig = field(default_factory=lambda: OpenClawConfig(venue="Binance USDⓈ-M"))
 
@@ -332,11 +333,25 @@ class BinanceMonitor:
                 except Exception as e:
                     ft_ok = False                            # 读不到 ≠ 没有异常：不调用持仓检查，保留计时（v2.10）
                     self.journal.write("error", where="ft_status", error=type(e).__name__)
+                state = None
+                if ft_ok and now - getattr(self, "_last_state_ts", 0.0) >= self.cfg.ref_every_s:
+                    self._last_state_ts = now
+                    try:
+                        state = self.ft.get("show_config").get("state")      # v2.21：STOPPED 时框架离场保护全停
+                    except Exception as e:                                  # noqa: BLE001
+                        self.journal.write("error", where="ft_show_config", error=type(e).__name__)
                 with self.lock:
                     self.handle(self.engine.check_ft_status(ft_ok, now))
                     if ft_ok:
                         self.handle(self.engine.check_positions(pos, now))
                         self.handle(self.engine.check_partial_entries(partial, now))
+                        if state is not None:
+                            n_open = sum(1 for t in trades if t.get("is_open"))
+                            self.handle(self.engine.check_bot_state(state, n_open, now))
+                    if self.cfg.news_file and now - getattr(self, "_last_news_ts", 0.0) >= self.cfg.ref_every_s:
+                        self._last_news_ts = now
+                        mt = os.path.getmtime(self.cfg.news_file) if os.path.exists(self.cfg.news_file) else None
+                        self.handle(self.engine.check_news_guard(self.cfg.news_file, mt, now))
                     self.handle(self.engine.check_feed(self.coins, now))
                 if now - last_ref >= self.cfg.ref_every_s:
                     last_ref = now
