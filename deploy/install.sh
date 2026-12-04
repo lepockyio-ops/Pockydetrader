@@ -173,6 +173,8 @@ if ! fake; then
   if [[ $WITH_NEWS == 1 ]]; then
     systemctl enable s03-news.timer s03-news-data.timer
     echo "新闻守卫：填好 /etc/s03/blockbeats.env 后运行 systemctl start s03-news.timer s03-news-data.timer；s03ft status 的 news_guard 应为 ok"
+    systemctl enable s03-news-eqn.service
+    echo "EQN 事件触发扫描（不需要密钥）：先自检 /opt/s03/venv/bin/python -m fwresearch news eqn-check，再 systemctl start s03-news-eqn"
   fi
 fi
 
@@ -199,5 +201,7 @@ cat <<EOF
      sudo bash -c 'set -a; . /etc/s03/blockbeats.env; cd /opt/s03/ft-s03; /opt/s03/venv/bin/python -m fwresearch news check'
      两个来源都 ok: true 后 systemctl start s03-news.timer s03-news-data.timer；s03ft status 的 news_guard 应为 ok
      （degraded 表示有一家这一轮失败，封禁照常但要查原因）。
+     EQN 事件触发扫描（v2.22，不需要密钥）：cd /opt/s03/ft-s03 && /opt/s03/venv/bin/python -m fwresearch news eqn-check 通过后
+     systemctl start s03-news-eqn；python -m fwresearch news events --events-out /var/lib/s03-news/news_events.json 查看事件。
      研究 agent 的 MCP：把 OpenClaw 配置里 mcp.servers["blockbeats"].enabled 改为 true。说明见 docs/RESEARCH_LAB.md。
 EOF

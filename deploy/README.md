@@ -76,6 +76,13 @@ sudo -u s03trader -E /opt/s03/venv/bin/freqtrade show-config -c /etc/s03/ft-conf
 ```
 
 首次启动由你执行 `systemctl start s03-freqtrade s03-ft-gate s03-ft-monitor`，确认正常后，日常启停才交给 s03-ops。
+
+（可选，v2.22）EQN 事件触发扫描：`s03-news-eqn.service`（常驻，不需要密钥）。自检 `cd /opt/s03/ft-s03 && /opt/s03/venv/bin/python -m fwresearch news eqn-check`
+通过后 `systemctl start s03-news-eqn`。freqtrade 与监控通过 `S03_NEWS_EVENTS_FILE=/var/lib/s03-news/news_events.json` 读取；没启用时删掉两个服务里的这一行。
+实盘新闻单默认只写影子账本（`fw_news.live_orders = false`），放开由你修改 `/etc/s03/ft-config.json`。
+**v2.21 起 freqtrade 每次启动（包括崩溃、看门狗超时、机器重启后被 systemd 拉起）都进入 PAUSED**（`ft-api.json` 的 `"initial_state": "paused"`）：
+照常管理持仓、止损和离场，但不开新仓；确认正常后由你在 FreqUI 或 Telegram 执行 `/start` 恢复开仓。之前不写 `initial_state` 时
+freqtrade 默认 STOPPED，持仓只剩交易所端止损单、框架的离场保护全部停摆（外部审计 v2.20 H1）。监控进程发现 STOPPED 且有持仓时发 critical 告警 `bot_stopped`。
 `ft-config.json` 默认 `dry_run = true`；`monitor.toml` 默认 `[openclaw] enabled = false`。
 
 ## 上线前必做的演练（dry-run）

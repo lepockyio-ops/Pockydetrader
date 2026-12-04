@@ -60,6 +60,7 @@
         "order_book_top": 1,
         "price_last_balance": 0.0
     },
+    "custom_price_max_distance_ratio": 0.05,
     "exit_pricing": {
         "price_side": "other",
         "use_order_book": true,

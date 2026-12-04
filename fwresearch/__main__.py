@@ -71,8 +71,10 @@ def _news_clients(spec: str):
     from fwresearch import blockbeats as bb
     from fwresearch.odaily import Odaily
 
+    from fwresearch.eqn import EQN
+
     names = ["odaily"] + (["blockbeats"] if os.environ.get("BLOCKBEATS_API_KEY") else []) if spec == "auto" else spec.split(",")
-    return [Odaily() if n == "odaily" else bb.BlockBeats() for n in names]
+    return [Odaily() if n == "odaily" else EQN() if n == "eqn" else bb.BlockBeats() for n in names]
 
 
 def cmd_news(a) -> int:
@@ -99,6 +101,38 @@ def cmd_news(a) -> int:
         if not a.verbose:
             res["hits"] = res["hits"][-30:]
         print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0
+    if a.op in ("history", "eqn-run", "eqn-check", "shadow", "events"):
+        from fwresearch import eqn
+        from fwresearch import news_events as ne
+
+        if a.op == "eqn-check":
+            res = eqn.check()
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res["ok"] else 1
+        if a.op == "eqn-run":
+            if not a.events_out:
+                raise SystemExit("eqn-run 需要 --events-out（或环境变量 S03_NEWS_EVENTS_FILE）")
+            eqn.run_forever(a.events_out, a.archive, a.poll_s, ws=not a.no_ws)
+            return 0
+        if a.op == "events":
+            data = json.loads(Path(a.events_out).read_text("utf-8")) if a.events_out and Path(a.events_out).exists() else {}
+            print(json.dumps({k: data.get(k) for k in ("generated_at", "ok", "sources")} | {"events": (data.get("events") or [])[-30:]},
+                             ensure_ascii=False, indent=1))
+            return 0
+        if a.op == "shadow":
+            res = ne.shadow_report(a.ledger, a.datadir, a.tf)
+            if not a.verbose:
+                res["rows"] = res["rows"][-30:]
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+            return 0
+        since = datetime.fromisoformat(a.since).replace(tzinfo=timezone.utc) if a.since else None
+        until = datetime.fromisoformat(a.until).replace(tzinfo=timezone.utc) if a.until else None
+        res = ne.history(bb.Archive(a.archive).iter_all(), since, until)
+        a.out = "research/news_events_history.json" if a.out == "research/news_daily.csv" else a.out
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1), "utf-8")
+        print(json.dumps({"out": a.out, "events": len(res["events"]), "coverage": res["coverage"]}, ensure_ascii=False))
         return 0
     clients = _news_clients(a.sources)
     if a.op == "check":
@@ -573,8 +607,11 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--out-dir", default="research/lab")
     m.set_defaults(fn=cmd_matrix)
 
-    n = sub.add_parser("news", help="新闻（Odaily + BlockBeats）：采集存档、事件守卫、历史回填、守卫回放、每日汇总、自检")
-    n.add_argument("op", choices=["collect", "data", "daily", "blocks", "check", "backfill", "replay"])
+    n = sub.add_parser("news", help="新闻（Odaily + BlockBeats + EQN）：采集存档、事件守卫、历史回填、守卫回放、每日汇总、自检")
+    n.add_argument("op", choices=["collect", "data", "daily", "blocks", "check", "backfill", "replay",
+                                  "history", "eqn-run", "eqn-check", "events", "shadow"],
+                   help="v2.22：history（存档 → 回测用的事件历史）、eqn-run（EQN 事件触发扫描，常驻）、eqn-check、"
+                        "events（查看事件文件）、shadow（实盘影子账本复盘）")
     n.add_argument("--sources", default=os.environ.get("S03_NEWS_SOURCES", "odaily,blockbeats"),
                    help="默认 odaily,blockbeats（两家同时）；也可 odaily / blockbeats / auto（有 Key 时才加 BlockBeats）")
     n.add_argument("--source", default="", help="daily / replay 只统计一个来源（避免两家重复计数）")
@@ -589,6 +626,12 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--coins", default="BTC,ETH,SOL,BNB,HYPE")
     n.add_argument("--out", default="research/news_daily.csv")
     n.add_argument("--max-age-min", type=float, default=30.0)
+    n.add_argument("--events-out", default=os.environ.get("S03_NEWS_EVENTS_FILE", ""), help="EQN 事件文件 news_events.json")
+    n.add_argument("--poll-s", type=float, default=5.0, help="eqn-run：REST 兜底轮询间隔秒数（示例值；限速每 10 秒 30 次）")
+    n.add_argument("--no-ws", action="store_true", help="eqn-run：只用 REST 轮询")
+    n.add_argument("--ledger", default="user_data/news_shadow.jsonl", help="shadow：影子账本")
+    n.add_argument("--datadir", default="user_data/data/binance/futures", help="shadow：K 线目录")
+    n.add_argument("--tf", default="5m", help="shadow：用哪个周期的 K 线")
     n.set_defaults(fn=cmd_news)
 
     v = sub.add_parser("verdict", help="上线判定：组合回测 + 策略声明的全部必需压力方案 + 事先登记的样本外段")

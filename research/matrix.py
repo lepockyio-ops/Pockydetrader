@@ -70,7 +70,15 @@ VARIANTS = {                                    # 方案 → (框架参数覆盖
     # v2.19：挂单模式（maker / limit）的成交压力——挂单价往更难成交的方向挪 0.1 个百分点（示例值），近似“价格要穿过挂单价才成交”
     "fillthru": ({"research_limit_penetration_pct": 0.1}, []),
 }
-FINGERPRINT_ENV = ("FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS")
+FINGERPRINT_ENV = ("FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
+                   "S03_TIMEFRAME_DETAIL", "S03_LIVE_CONFIG", "S03_NEWS_EVENTS_HISTORY")
+
+
+def timeframe_detail() -> str | None:
+    """回测的撮合明细周期（v2.21，审计 M1）：默认 1m。主周期 K 线撮合模拟不出 3 分钟的撤单窗口和盘中止盈 / 止损。
+    S03_TIMEFRAME_DETAIL=none 关闭（不推荐；关闭时研究结果偏乐观）。"""
+    v = os.environ.get("S03_TIMEFRAME_DETAIL", "1m").strip()
+    return None if v.lower() in ("", "none", "off", "0") else v
 RUN_VARIANTS = {"cost2x", "delay1", "fillthru"}  # 需要单独回测的压力方案
 POST_HOC = {"stopslip"}                         # 由 base 的逐笔记录事后计算的压力方案
 PORTFOLIO = RES / "portfolio"
@@ -206,7 +214,9 @@ def fingerprint() -> dict:
     import pandas
 
     code = fingerprint_files()
+    nh = os.environ.get("S03_NEWS_EVENTS_HISTORY") or ""
     parts = {"code": _sha(code), "config": resolved_config_hash(), "events": _sha([EVENTS]) if EVENTS.exists() else "none",
+             "news_history": _sha([Path(nh)]) if nh and Path(nh).exists() else "none",
              "data": data_hash(),
              "versions": f"freqtrade {freqtrade.__version__}; python {platform.python_version()}; pandas {pandas.__version__}; numpy {numpy.__version__}",
              "env": hashlib.sha256(json.dumps({k: os.environ.get(k) for k in FINGERPRINT_ENV}, sort_keys=True).encode()).hexdigest()[:16]}
@@ -214,12 +224,19 @@ def fingerprint() -> dict:
     return parts
 
 
-def entry_mode() -> str:
-    """研究所用配置的入场下单方式（v2.19，fw_entry.mode；没写 = taker）。"""
+def entry_mode(path: str | None = None) -> str:
+    """配置的入场下单方式（v2.19，fw_entry.mode；v2.20 起没写 = auto）。path 默认是研究所用配置。"""
     try:
-        return str((json.loads(Path(CONFIG).read_text("utf-8")).get("fw_entry") or {}).get("mode", "auto"))   # v2.20 默认 auto
+        return str((json.loads(Path(path or CONFIG).read_text("utf-8")).get("fw_entry") or {}).get("mode", "auto"))
     except (OSError, ValueError):
         return "taker"
+
+
+def live_entry_mode() -> str | None:
+    """实盘配置的入场下单方式（v2.21，审计 M2）：S03_LIVE_CONFIG，默认 /etc/s03/ft-config.json；不存在返回 None。
+    研究配置与实盘配置的入场方式不同时，按两者中更严格的要求决定 fillthru。"""
+    p = os.environ.get("S03_LIVE_CONFIG", "/etc/s03/ft-config.json")
+    return entry_mode(p) if p and Path(p).exists() else None
 
 
 def strategy_requirements() -> dict:
@@ -241,9 +258,10 @@ def strategy_requirements() -> dict:
 
             req = tuple(getattr(cls, "research_stress", fb.DEFAULT_RESEARCH_STRESS))
             waivers0 = dict(getattr(cls, "research_stress_waivers", None) or {})
-            mode = entry_mode()
-            if "fillthru" not in req and (mode in ("maker", "limit") or (
-                    mode == "auto" and len(str(waivers0.get("fillthru") or "").strip()) < 4)):
+            mode, live = entry_mode(), live_entry_mode()
+            modes = {mode} | ({live} if live else set())
+            if "fillthru" not in req and (modes & {"maker", "limit"} or (
+                    "auto" in modes and len(str(waivers0.get("fillthru") or "").strip()) < 4)):
                 req = req + ("fillthru",)                  # v2.19：挂单必须过成交压力；v2.20：auto 下只用直接成交的策略可写理由豁免
             unknown = set(req) - RUN_VARIANTS - POST_HOC
             if unknown:
@@ -258,10 +276,11 @@ def strategy_requirements() -> dict:
                 raise SystemExit(f"{name} 去掉了默认压力方案 {no_reason}，但 research_stress_waivers 里没有写理由")
             fp_ = {k: v for k, v in (getattr(cls, "framework_params", None) or {}).items() if k in fb.RESEARCH_KEYS}
             all_fw = {**fb.FW_DEFAULTS, **(getattr(cls, "framework_params", None) or {})}
-            return {"strategy": name, "required_stress": list(req),
+            return {"strategy": name, "required_stress": list(req), "entry_mode": mode, "live_entry_mode": live,
                     "stress_waivers": {v: str(waivers[v]) for v in dropped},
                     "stop_slip": float(getattr(cls, "research_stop_slip", 0.002)),
                     "timeframe": getattr(cls, "timeframe", None),
+                    "uses_news": bool(getattr(cls, "uses_news", False)),
                     "strategy_file_sha": hashlib.sha256(f.read_bytes()).hexdigest()[:16],
                     "research_params": {**{k: fb.FW_DEFAULTS[k] for k in fb.RESEARCH_KEYS}, **fp_},
                     "risk_params": {"stop_min_pct": float(all_fw["stop_min_pct"]), "stop_max_pct": float(all_fw["stop_max_pct"])}}
@@ -438,7 +457,8 @@ def research_env(variant: str, risk_log: Path | None = None) -> dict:
     overrides, _ = VARIANTS[variant]
     env = {**os.environ, "S03_RESEARCH_OVERRIDES": json.dumps(overrides) if overrides else "",   # base 不继承外部环境
            "S03_RISK_LOG": str(risk_log) if risk_log else "",                         # 每笔初始风险的旁路记录（v2.11）
-           "S03_EVENTS_REQUIRED": "0", "S03_NEWS_FILE": "",                           # 新闻守卫没有历史，回测不用
+           "S03_EVENTS_REQUIRED": "0", "S03_NEWS_FILE": "", "S03_NEWS_EVENTS_FILE": "",   # 实时新闻文件回测不用；
+           "S03_NEWS_EVENTS_HISTORY": os.environ.get("S03_NEWS_EVENTS_HISTORY", ""),     # 回测用事件历史（v2.22）
            "S03_EVENTS_FILE": str(EVENTS) if EVENTS.exists() else ""}
     return env
 
@@ -448,6 +468,8 @@ def run_freqtrade(variant: str, timerange: str, pairs: list[str] | None, outdir:
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = [freqtrade_bin(), "backtesting", *config_args(), *strategy_args(), "--timerange", timerange,
            "--enable-protections", "--cache", "none", "--export", "trades", "--backtest-directory", str(outdir), *args]
+    if timeframe_detail():
+        cmd += ["--timeframe-detail", timeframe_detail()]
     if pairs:
         cmd += ["-p", *pairs]
     risk_log = outdir / "risk.jsonl"
@@ -578,12 +600,16 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                    if info.get("risk_log") and Path(info["risk_log"]).exists() else None,
                    csv=f"{rdir.name}/trades.csv", csv_sha256=hashlib.sha256(csv.read_bytes()).hexdigest(),
                    data_gaps=data_gaps(timerange, req.get("timeframe")))
+        if req.get("uses_news"):
+            res["data_gaps"] += news_history_gaps(timerange)
+            res["news_notes"] = news_history_notes()
         if not EVENTS.exists():
             res["data_gaps"].append("没有历史事件文件：回测里没有事件窗口（实盘会在事件前 2 小时到后 1 小时拒绝开仓）")
 
 
 # 数据缺口判定（v2.8，示例值）：(最长允许的缺口 = 周期 × 倍数, 至少多长才算, 缺失比例上限)
-GAP_RULES = {"candles": (2.0, "4h", 0.005), "mark": (2.0, "4h", 0.005), "funding": (1.5, "0h", 0.0), "daily": (1.5, "0h", 0.0)}
+GAP_RULES = {"candles": (2.0, "4h", 0.005), "mark": (2.0, "4h", 0.005), "funding": (1.5, "0h", 0.0), "daily": (1.5, "0h", 0.0),
+             "detail": (2.0, "4h", 0.005)}
 
 
 def _tf_delta(tf: str):
@@ -612,6 +638,9 @@ def data_gaps(timerange: str, timeframe: str | None = None, data_dir: Path = Pat
     d = data_dir / exchange / "futures"
     kinds = [("资金费率", "funding", "*-funding_rate.feather", None), ("日线", "daily", "-1d-futures.feather", "1d"),
              ("标记价", "mark", "*-mark.feather", None)]
+    det = timeframe_detail()
+    if det and det != timeframe:                            # v2.21：撮合明细周期的数据也要齐全，缺了 freqtrade 会退回主周期撮合
+        kinds.append((f"{det} 撮合明细 K 线", "detail", f"-{det}-futures.feather", det))
     if timeframe:
         kinds.insert(0, (f"{timeframe} K 线", "candles", f"-{timeframe}-futures.feather", timeframe))
     ends: dict[str, dict[str, pd.Timestamp]] = {}
@@ -658,6 +687,40 @@ def data_gaps(timerange: str, timeframe: str | None = None, data_dir: Path = Pat
                 if latest - e > pd.Timedelta("1D"):
                     gaps.append(f"{p} 的{label}比其他交易对早结束（到 {e:%Y-%m-%d}，其他到 {latest:%Y-%m-%d}）")
     return gaps
+
+
+def news_history_gaps(timerange: str, path: str | None = None) -> list[str]:
+    """用新闻信号的策略（uses_news，v2.22）：事件历史文件必须存在并覆盖回测区间，否则回测里没有新闻信号，判定最多“证据不足”。"""
+    import pandas as pd
+
+    p = path if path is not None else os.environ.get("S03_NEWS_EVENTS_HISTORY", "")
+    if not p or not Path(p).exists():
+        return ["策略用新闻信号（uses_news），但没有新闻事件历史（S03_NEWS_EVENTS_HISTORY；用 fwresearch news history 生成）"]
+    try:
+        cov = json.loads(Path(p).read_text("utf-8")).get("coverage") or {}
+    except (OSError, ValueError):
+        return [f"新闻事件历史读不了：{p}"]
+    gaps = []
+    lo_s, _, hi_s = timerange.partition("-")
+    since, until = cov.get("since"), cov.get("until")
+    if lo_s and (not since or pd.Timestamp(since) > pd.Timestamp(lo_s, tz="UTC") + pd.Timedelta("1D")):
+        gaps.append(f"新闻事件历史从 {since} 才有（回测从 {lo_s} 开始）：之前的时段没有新闻信号")
+    if until and pd.Timestamp(until) < (pd.Timestamp(hi_s, tz="UTC") if hi_s else pd.Timestamp.now(tz="UTC")) - pd.Timedelta("1D"):
+        gaps.append(f"新闻事件历史到 {until} 就没有了（回测到 {hi_s or '现在'}）")
+    return gaps
+
+
+def news_history_notes(path: str | None = None) -> list[str]:
+    """不算缺口、但要写进结果的提示。"""
+    p = path if path is not None else os.environ.get("S03_NEWS_EVENTS_HISTORY", "")
+    try:
+        cov = json.loads(Path(p).read_text("utf-8")).get("coverage") or {} if p else {}
+    except (OSError, ValueError):
+        return []
+    notes = ["新闻信号回测在信号 K 线的下一根开盘成交，实盘在收到事件后几秒内成交：两者的成交价不同，方向不确定"]
+    if cov.get("contains_backfill"):
+        notes.append("新闻事件历史含回填数据：收到时间按发布时间记（另加 backtest_latency_s）、删除的快讯缺失，结果偏乐观")
+    return notes
 
 
 def _max_concurrent(t) -> int:

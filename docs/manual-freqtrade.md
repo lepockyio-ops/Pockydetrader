@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 策略留空 v2.20）
+# 交易框架模板手册（freqtrade · 策略留空 v2.22）
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -107,6 +107,8 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.0 | 改为策略留空的框架模板 |
 | v2.2 | 研究前端：想法登记、因子库、统计检验；加入 HYPE 与跨币种比较 |
 | v2.3–v2.5 | 新闻事件守卫（BlockBeats + Odaily，规则只看正文） |
+| v2.22 | 新闻从“只拦截”改为辅助交易：事件带方向倾向（rule / tag 两种归属）作为数据列交给策略（`uses_news`）；守卫按方向（利空拦做多、利好拦做空、交易所级拦全部）；EQN 事件触发扫描（WebSocket + REST 5 秒兜底，`s03-news-eqn`），新事件立即重新评估相关交易对；新闻单同一事件只开一次；实盘默认只写影子账本（`fw_news.live_orders`）；回测用事件历史（`S03_NEWS_EVENTS_HISTORY`），没有就判“证据不足”；示例策略 NewsEventExample |
+| v2.21 | 按外部审计修正：重启后 PAUSED（不再 STOPPED）并告警；下单价越过计划边界拒绝入场、价格夹取比例 0.05；交易所上没有止损单不算采用，缺失 60 秒以 `fw_no_exchange_stop` 离场；研究回测用 1 分钟撮合明细并检查数据；实盘配置的入场方式参与 `fillthru` 判断；可选总开关 `fw_kill_switch`；maker 无订单簿拒绝；新闻守卫失效告警；记录版本 / 参数哈希、完整计划快照与执行质量 |
 | v2.20 | 入场方式默认 auto：三种都开放，策略在信号行写 `fw_entry_mode` 逐个选（没写时有挂单价就挂 limit，否则直接成交）；配置仍可锁定一种；`unfilledtimeout.entry` 改为 60 分钟硬上限，直接成交单 3 分钟由框架撤单；auto 下只用直接成交的策略可写理由豁免 `fillthru`；核对了阶段挂单止盈止损的可行范围（未实现） |
 | v2.19 | 挂单入场：配置 `fw_entry.mode` = taker（默认，行为不变）/ maker（同侧最优价）/ limit（策略的 `fw_entry_price`）；挂单期间按等待时间、止损先穿、反向信号、入场闸门撤单；定仓与止损护栏按挂单价；post-only 用 freqtrade 的 `order_time_in_force`；研究压力方案 `fillthru` 在挂单模式下自动必需；`s03ft doctor` 检查设置一致性 |
 | v2.18 | 模拟配置与官方模拟盘配置开放所在交易所的全部永续：freqtrade 动态列表（模拟配置加流动性过滤：成交额、上线天数、价差，示例值）；`us_equity.auto_tradfi` 按交易所元数据自动归类股票合约，默认排除商品、外汇、非美股、未上市公司（`DEFAULT_TRADFI_EXCLUDE` + `pair_blacklist`）；TradFi 识别补上 Bitget `isRwa`；`s03ft sim pairs` 存固定列表供回测与下载数据（有幸存者偏差）；实盘模板 config.json 不变 |

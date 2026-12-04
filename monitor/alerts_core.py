@@ -34,6 +34,8 @@ class AlertConfig:
     stop_missing_grace_s: int = 20        # 有持仓但交易所端无止损，持续超过 20 秒才告警
     partial_entry_grace_s: int = 60       # 入场单部分成交、剩余部分仍挂着超过 60 秒（已成交部分没有止损）→ critical（示例值）
     ft_status_stale_s: int = 60           # 连续读不到 freqtrade /status 超过 60 秒告警（示例值）
+    news_guard_max_age_s: int = 1800      # 新闻守卫文件超过 30 分钟没更新 → 守卫已失效（框架会放行），告警（v2.21，示例值）
+    news_events_max_age_s: int = 120      # EQN 事件文件（每 30 秒心跳）超过 2 分钟没更新 → 事件触发扫描停了，告警（v2.22，示例值）
     # 资金费率与参考价
     funding_pctile: float = 0.95          # 超过近 30 天历史的 95% 分位
     funding_abs_floor: float = 0.0001     # 且绝对值 ≥ 0.01%/期（避免低波动期误报）
@@ -45,6 +47,7 @@ class AlertConfig:
     crit_cooldown_s: int = 5 * 60
     max_llm_per_hour: int = 6             # 每小时最多转给 OpenClaw 6 次；critical 不占额度
     rules_enabled: tuple[str, ...] = ("shock_1m", "range_15m", "near_stop", "stop_missing", "entry_partial_stuck", "ft_status_stale",
+                                      "bot_stopped", "news_guard_stale",
                                       "funding_extreme", "ref_deviation", "feed_stale")
 
 
@@ -235,6 +238,33 @@ class AlertEngine:
                   (f"；读不到之前 {','.join(pending)} 正在计时缺止损或部分成交，计时保留" if pending else ""))
         return self._emit(Alert("SYSTEM", "ft_status_stale", sev, round(age, 1), self.cfg.ft_status_stale_s, now, detail,
                                 {"pending": pending}))
+
+    def check_bot_state(self, state: str | None, n_open: int, now: float | None = None) -> list[Alert]:
+        """freqtrade 处于 STOPPED（v2.21，审计 H1）：不跑交易循环，框架的全部离场保护（止损穿越兜底、止损单缺失离场、
+        最长持有、收盘 / 事件前平仓、分批止盈、总开关）都停了，只剩交易所端止损单。有持仓 → critical，没有 → warning。"""
+        now = now if now is not None else self.clock()
+        if not self._on("bot_stopped") or str(state or "").lower() != "stopped":
+            return []
+        sev = SEV_CRIT if n_open > 0 else SEV_WARN
+        detail = (f"freqtrade 处于 STOPPED，{n_open} 个持仓没有框架离场保护（只剩交易所端止损单）；用 /start 或 /pause 恢复管理"
+                  if n_open else "freqtrade 处于 STOPPED：不会开仓，也不会管理持仓")
+        return self._emit(Alert("SYSTEM", "bot_stopped", sev, n_open, 0, now, detail, {"state": state}))
+
+    def check_news_guard(self, path: str, mtime: float | None, now: float | None = None, max_age_s: int | None = None,
+                         label: str = "SYSTEM") -> list[Alert]:
+        """新闻守卫文件（v2.21，审计 Low）：配置了路径但文件不存在或超过 news_guard_max_age_s 没更新 → 守卫已失效。
+        框架这时放行（只收紧、不卡住交易的设计），所以要靠这里提醒。"""
+        now = now if now is not None else self.clock()
+        if not path or not self._on("news_guard_stale"):
+            return []
+        lim = max_age_s if max_age_s is not None else self.cfg.news_guard_max_age_s
+        age = None if mtime is None else now - mtime
+        if age is not None and age < lim:
+            return []
+        detail = (f"新闻文件不存在：{path}" if age is None else
+                  f"新闻文件 {int(age)} 秒没更新（上限 {lim}）：框架已忽略这个文件（守卫失效，也没有新的新闻信号）")
+        return self._emit(Alert(label, "news_guard_stale", SEV_WARN, round(age, 1) if age is not None else -1,
+                                lim, now, detail, {"path": path}))
 
     def check_partial_entries(self, entries: list[PartialEntryView], now: float | None = None) -> list[Alert]:
         """部分成交、撤单没完成的入场单：从第一次看到起持续超过 partial_entry_grace_s → critical。
