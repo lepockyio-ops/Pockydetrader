@@ -89,6 +89,9 @@ def test_no_forbidden_commands_in_cli():
 def test_strategy_info_detects_blank_template(cli, monkeypatch):
     c, _ = cli
     monkeypatch.delenv("FW_STRATEGY", raising=False)
+    info = c.strategy_info(research=True)                    # v2.23：默认策略是 MartinLukPullback
+    assert info["name"] == "MartinLukPullback" and not info["is_template"] and info["file"].endswith("MartinLukPullback.py")
+    monkeypatch.setenv("FW_STRATEGY", "MyStrategy")
     info = c.strategy_info(research=True)
     assert info["name"] == "MyStrategy" and info["is_template"] and info["file"].endswith("MyStrategy.py")
     monkeypatch.setenv("FW_STRATEGY", "SmaCrossExample")

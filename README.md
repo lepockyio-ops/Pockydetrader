@@ -1,4 +1,4 @@
-# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.20 · 策略留空）
+# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.24 · 默认策略 MartinLukPullback）
 
 这是一个基于 [freqtrade](https://www.freqtrade.io/) 2026.10、**不含交易策略的框架**，交易规则由你写成一个继承 `FrameworkStrategy` 的策略接入。框架已经提供：
 
@@ -10,7 +10,9 @@
 - 研究前端：找想法、筛因子、统计检验；
 - 由 OpenClaw agent 运营，以及一键部署脚本。
 
-默认交易对是 BTC、ETH、SOL、BNB、HYPE 五个 USDT 永续，`dry_run = true`。默认策略是空白模板 `MyStrategy`：可以运行，但不会开任何仓位。
+默认交易对是 BTC、ETH、SOL、BNB、HYPE 五个 USDT 永续，`dry_run = true`。v2.23 起默认策略是 `MartinLukPullback`（趋势回踩代理，**未经验证**，见 `docs/REFERENCE.md` 的审查结论）；空白模板 `MyStrategy` 仍可用。
+
+**风险配置**：默认策略 MartinLukPullback 自带一组按回测推导的默认值（单笔风险 0.406%、总在险风险 2.03%，按你设定的 15% 最大回撤推导），并开启弹性风险（回撤越深风险越小）；配置 `fw_limits` / `fw_risk_scaling` 填了值就覆盖。换成空白模板或其他没有默认值的策略时，必须在 `fw_limits` 填写，否则拒绝启动。最大同时持仓数、相关性限制、最长持仓默认不限。哪些条件建议改、怎么定，见第 4 节的“交易条件：建议你检查和填写的项”。
 
 > **风险提示**：本仓库是研究与流程工具，不构成投资建议，不保证收益。任何策略都必须先通过 G1–G8 验证门槛，实盘（关闭 dry_run）只能由你本人操作（G9）。
 
@@ -88,7 +90,7 @@ freqtrade backtesting -c $S03_FT_CONFIG --strategy SmaCrossExample --strategy-pa
 
 | 文件 | 改什么 | 谁来改 | 默认 |
 |---|---|---|---|
-| `user_data/config.json`（部署后是 `/etc/s03/ft-config.json`） | `"strategy"`（你的策略类名）、`pair_whitelist`（交易对）、`fw_trade_direction` 与 `fw_pair_directions`（交易方向）、`fw_asset_classes`（美股永续等资产类别）、`max_open_trades`、`stake_currency` | 你 | `MyStrategy`；BTC、ETH、SOL、BNB、HYPE；多空都做（`both`）；最多 3 笔；`dry_run: true` |
+| `user_data/config.json`（部署后是 `/etc/s03/ft-config.json`） | `"strategy"`（你的策略类名）、`fw_limits`（风险限制，**必填**）、`pair_whitelist`（交易对）、`fw_trade_direction` 与 `fw_pair_directions`（交易方向）、`fw_asset_classes`（美股永续等资产类别）、`max_open_trades`、`stake_currency` | 你 | `MartinLukPullback`；`fw_limits` 全部为空（必须填）；BTC、ETH、SOL、BNB、HYPE；多空都做（`both`）；持仓数不限（`-1`）；`dry_run: true` |
 | `user_data/strategies/MyStrategy.py` | 你的策略 | 你 | 空白模板 |
 | `user_data/strategies/framework_base.py` 的 `FW_DEFAULTS` | 框架风险参数（单笔风险、总风险、杠杆上限、维持保证金估计）；也可以在策略的 `framework_params()` 里覆盖 | 你（谨慎） | 均为示例值 |
 | `/etc/s03/ft-trader.env` | Binance API Key、freqtrade API 账号（`install.sh` 生成模板） | 只能是你 | 空 |
@@ -111,6 +113,26 @@ freqtrade backtesting -c $S03_FT_CONFIG --strategy SmaCrossExample --strategy-pa
 - `"fw_pair_directions": {"HYPE/USDT:USDT": "long"}`：按交易对覆盖（没写的交易对用 `fw_trade_direction`）。
 - 不允许的方向：策略的信号在生成时就被清掉，下单前框架再查一次；取值无效时机器人启动报错，入场检查一律拒绝。回测也按这个设置执行。
 - 策略里用 `enter_long` / `enter_short` 写信号，止损写在 `fw_stop`：多单在入场价下方，空单在上方。
+
+**运行安全与记录（v2.21，按外部审计修正）**：
+- 重启后进入 **PAUSED**（`initial_state: paused`）：持仓照常管理，不开新仓，由你 `/start` 恢复；监控对“STOPPED 且有持仓”发 critical 告警。
+  模拟盘与官方模拟盘配置仍是 `running`（重启后自动恢复开仓）。
+- 下单价越过计划的入场价上限 / 下限（freqtrade 实盘会把自定义价格夹到对手价 ± `custom_price_max_distance_ratio` 以内，回测不夹）时拒绝入场；
+  配置里的这个比例调到 0.05。
+- 实盘开着交易所端止损时，交易所上没有挂着的止损单就不算“止损已生效”：价格穿过框架止损立即市价离场；止损单缺失超过 60 秒（`stop_missing_exit_sec`，示例值）
+  以 `fw_no_exchange_stop` 市价离场。dry-run 不受影响（freqtrade 在 dry-run 里自己做本地止损检查）。
+- 总开关（可选，默认关闭，阈值由你设定）：
+  ```json
+  "fw_kill_switch": {"enabled": true, "daily_dd_pct": 3.0, "state_file": "fw_kill.json"}
+  ```
+  当日（UTC）权益回撤 ≥ 阈值时，全部持仓以 `fw_kill` 市价离场、拒绝一切新开仓。状态写在 `user_data/fw_kill.json`，重启后仍生效；
+  只能由你删除这个文件（或把 `killed` 改成 false）解除。权益 = freqtrade 的可用资金 + 持仓按最新收盘价的浮动盈亏（估计值）。回测不使用。
+- maker 方式拿不到订单簿时拒绝入场（以前会悄悄改成直接成交）。新闻守卫文件过期或缺失时，框架照旧放行，监控发 `news_guard_stale` 告警。
+- 记录：启动日志打印代码文件哈希和最终生效参数（及其哈希）；每笔交易的 custom data 有 `fw_version`（代码 / 参数哈希）、`fw_plan`（完整计划、
+  实际下单方式、生效的风险参数）、`exec_entry` / `exec_exit`（信号价、下单价、成交价、止损价、滑点）。设置环境变量 `S03_EXEC_LOG=<路径>`
+  时同时追加 JSON 行，便于按币种和时段统计实际滑点与成交率。
+- 研究回测默认用 1 分钟撮合明细（`--timeframe-detail 1m`，`S03_TIMEFRAME_DETAIL=none` 可关闭，不推荐）；缺 1 分钟数据算数据缺口，判定最多“证据不足”。
+  研究配置与实盘配置（`S03_LIVE_CONFIG`，默认 `/etc/s03/ft-config.json`）的入场方式按更严格的一方决定是否必须过 `fillthru`。
 
 **入场下单方式：直接成交或挂单（v2.19；v2.20 起默认三种都开放，由策略逐个信号选）**：配置 `fw_entry`（用户设定）。
 
@@ -191,7 +213,7 @@ s03ft sim dryrun --exchange hyperliquid --strategy MyStrategy       # 前台运�
   交易所不提供“上市地 / 交易时段”字段，这份名单是按 2026-12-03 的上架情况整理的（模型推断）；新上的非美股合约要你自己加进 `us_equity.exclude`（正则）和 `pair_blacklist`。
 - 回测不支持动态列表：`s03ft sim data / backtest` 用 `s03ft sim pairs` 存下的固定列表（`user_data/pairs/sim-<交易所>.json`；没有时先自动算一次）。
   这是**现在**满足流动性条件的交易对，拿它回测过去有幸存者偏差（过去下架或流动性差的币不在里面），结果会偏乐观。
-- 同时持仓数仍由 `max_open_trades`（3）限制；交易对越多，信号越多，排队与相关性检查的作用越大。
+- v2.23 起同时持仓数默认不限（`max_open_trades = -1`），只由你设定的总在险风险约束；交易对越多，同时持仓可能越多，总名义价值可能超过权益（见第 4 节的杠杆风险）。
 - 模拟配置里 `us_equity.events_required` 是 `false`（没有个股事件文件也能模拟）；宏观事件日历仍按 `S03_EVENTS_REQUIRED`：回测命令默认设为 0，模拟盘需要事件文件（`s03ft events build`）或自行设为 0。
 - **Hyperliquid**：每个周期只能取到最近 5000 根 K 线（15m 约 52 天），freqtrade 的 `download-data` 因此拒绝下载；`s03ft sim data` 改用 freqtrade 的逐对下载取这一段并与本地数据合并，**定期运行（例如每周）历史才会变长**。
   资金费每小时结算；交易所端止损只支持限价止损（配置已改为 `"stoploss": "limit"`，没有触发价类型设置）。HIP-3 市场只能逐仓，需要 `exchange.hip3_dexes`。
@@ -251,14 +273,91 @@ s03ft sim dryrun --exchange hyperliquid --strategy MyStrategy       # 前台运�
   Bitget 模拟盘：ccxt 用正式交易对加请求头（旧版 Bitget 模拟盘用 SUSDT-FUTURES 等虚拟产品类型），能否下单要用你的 Demo Key 实测确认。
 筛因子默认用跨币种比较，至少要 5 个币；少于 5 个时自动改用单币择时口径（时间序列 IC）。
 
+### 交易条件：建议你检查和填写的项（v2.23）
+
+下表是换策略或上线前应该逐项确认的条件。**框架不替你选风险偏好**：必填项没有默认值；其余项的“当前值”只是示例值，不代表适合你或你的策略。
+
+| 条件 | 位置 | 当前默认 | 含义 | 怎么定 |
+|---|---|---|---|---|
+| 单笔风险 `risk_per_trade` | 配置 `fw_limits`（或策略 `framework_params`） | 框架无默认；MartinLukPullback 0.406% | 一笔止损时亏权益的比例；仓位 = 权益 × 单笔风险 ÷（止损距离 + 成本） | 你的可接受最大回撤 ÷ 策略回测最大回撤（R），见下面的自动推导 |
+| 总在险风险 `max_open_risk` | 配置 `fw_limits`（或策略 `framework_params`） | 框架无默认；MartinLukPullback 2.03% | 全部持仓与挂单按止损合计最多亏多少；持仓数不限时，它是唯一的合计上限 | ≥ 单笔风险；回测同时持仓峰值 × 单笔风险，表示这段回测里从未触发 |
+| 弹性风险 `fw_risk_scaling` | 配置（或策略 `risk_scaling`） | 框架关闭；MartinLukPullback 开启，最大回撤 15% | 已实现回撤达到最大回撤的 33% / 50% / 67% 时，单笔与总在险风险按 0.75 / 0.5 / 0.25 倍执行，收复后自动恢复 | `max_dd_pct` 由你定；分档是示例值，可写 `tiers` 覆盖；`enabled: false` 关闭 |
+| 最大同时持仓数 `max_open_trades` | 配置 | 不限（`-1`） | freqtrade 的持仓笔数上限 | 一般不需要设，由总在险风险约束；想限制就填正整数 |
+| 相关性限制 `corr_threshold` | 配置 `fw_limits` | 关闭（`null`） | 与已有持仓 30 日相关系数超过它就拒绝 | 交易对多、走势同涨同跌时考虑开启，例如 0.8（示例值），开启后重新回测 |
+| 最长持仓 `max_hold_days` | 配置 `fw_limits` | 关闭（`null`） | 持仓超过这么多天强制离场 | 不短于策略回测里的最长持仓，否则会改变策略结果 |
+| 单笔最大杠杆 `max_position_leverage` | 策略 `framework_params` | 30（MartinLukPullback 设为 50） | 逐仓保证金的杠杆上限；只影响占用保证金和强平价，不影响名义价值 | 越低占用保证金越多、强平越远；不能低于让保证金放得下的最小值 |
+| 强平距离倍数 `liq_to_stop_multiple` | 策略 `framework_params` | 3.0 | 强平价离入场价至少是止损距离的几倍；框架按它自动选杠杆 | 越大越安全、杠杆越低 |
+| 止损距离范围 `stop_min_pct` / `stop_max_pct` | 策略 `framework_params` | 0.8% / 3.0% | 计划止损太近或太远就不开仓 | 按策略的止损分布定；超出范围的信号会被丢掉 |
+| 成本 `round_trip_cost` / `funding_est` | 策略 `framework_params` | 每边 0.05% 手续费 + 0.03% 滑点；资金费按 10 天估 | 定仓时预留的成本 | 按你账户的实际费率（VIP 等级、返佣）改 |
+| 交易方向 `fw_trade_direction` / `fw_pair_directions` | 配置 | 多空都做 | 允许哪个方向 | 按策略规格 |
+| 入场方式 `fw_entry.mode` | 配置 | `auto` | taker / maker / limit | 见“入场下单方式” |
+| 可用资金比例 `tradable_balance_ratio` | 配置 | 0.99 | freqtrade 能动用的余额比例 | 留出手续费与资金费的余量 |
+| 总开关 `fw_kill_switch` | 配置 | 关闭 | 当日回撤达到阈值全部平仓 | 由你决定是否开启、阈值多少 |
+| 回撤保护（Protections） | 框架固定 | 连亏止损暂停；1 日回撤 2%、7 日回撤 4% 暂停；平仓后冷却 60 分钟 | 自动暂停开仓 | 示例值；要改需要改框架（`protections` 属性） |
+
+**填写方式一：自己填。** 在配置里写：
+
+```json
+"fw_limits": {"risk_per_trade": <你的值>, "max_open_risk": <你的值>, "corr_threshold": null, "max_hold_days": null}
+```
+
+**填写方式二：让 agent 按导入的策略推导（`fwresearch limits`）。** 风险偏好仍要你给一个数：可接受的最大回撤（权益百分比）。
+
+1. 用测量配置回测（让限制不起作用，测出策略本身的表现；`research/limits-measure.json` 不是建议值）：
+   `freqtrade backtesting -c <你的配置> -c research/limits-measure.json --strategy <策略> --timerange <尽量长的区间> --export trades`
+2. 推导：`python -m fwresearch limits --backtest <结果 zip> --max-dd-pct <你的可接受最大回撤> --out user_data/fw_limits.candidate.json`
+3. 工具输出：同时持仓峰值、止损距离分布、实际杠杆、持仓时长、最大回撤（R）、最长连亏，以及候选 `fw_limits`：
+   - 单笔风险 = 你的最大回撤 ÷ 回测最大回撤（R）；
+   - 总在险风险 = 单笔风险 × 同时持仓峰值；
+   - 最长持仓 = 回测最长一笔向上取整；
+   - 相关性保持关闭。
+4. agent 只写候选文件（另附 `.report.json`）。合并进配置前由你审核，并用候选值重新回测；实盘配置只能由你修改。
+
+标签：
+- 实测项是“经数据验证（本次回测样本）”，样本外没有保证；
+- 历史最大回撤是下限，未来可能更大，工具不另加安全系数；
+- 没给 `--max-dd-pct` 时不推导单笔风险。
+
+参考：MartinLukPullback 在 OKX 五个币、2026-08-01 至 12-03 的测量回测（经数据验证，仅此样本）：
+
+| 指标 | 实测值 |
+|---|---|
+| 交易笔数 | 224 |
+| 最大回撤 | 36.95R |
+| 最长连亏 | 19 笔 |
+| 同时持仓峰值 | 5 笔 |
+| 止损距离中位数 | 1.45% |
+| 实际逐仓杠杆 | 中位 17 倍、最高 35 倍 |
+| 最长持仓 | 16.1 天 |
+
+v2.24 的默认值就是按这份样本、你设定的 15% 最大回撤推导的：单笔风险 0.406%，总在险风险 2.03%（单笔 × 持仓峰值 5）。
+
+同一样本上的对比（样本内，参数就是用这段数据推导的，结果偏乐观；经数据验证，仅此样本）：
+
+| 设置 | 收益 | 最大回撤（权益） |
+|---|---|---|
+| 默认值，弹性风险关闭 | +12.32% | 11.11% |
+| 默认值，弹性风险开启 | +6.02% | 10.13% |
+
+在这段样本里，弹性风险只把最大回撤降低了约 1 个百分点，收益却减半：回撤后风险调小，回升阶段赚得也少。是否开启由你决定（`"fw_risk_scaling": {"enabled": false}` 关闭）。
+
+**杠杆风险（持仓数不限时，多笔合计的名义价值可以超过权益）。** 单笔名义价值 ≤ 1 倍权益，但合计没有上限（v2.23 按你的选择）。以下是模型推断，未经本框架数据验证：
+- **强平**：逐仓杠杆按“强平距离 ≥ 3 倍止损距离”选，MartinLukPullback 实测最高 35 倍；止损单没挂上或跳空越过止损时，可能直接强平，亏掉这笔的全部保证金；
+- **资金费率**：名义价值越大，资金费绝对值越大，极端行情下资金费可能远高于定仓时的预留；
+- **滑点**：多笔同时止损时成交更差，测量回测的成本假设偏乐观；
+- **跳空**：周末、交易所维护、美股永续开盘时价格可能越过止损，亏损超过 1R；
+- **流动性**：小币合约深度浅，平仓冲击大，交易所可能临时限制为只减仓；
+- **极端行情**：同涨同跌时多笔同时亏损，合计亏损由总在险风险封顶的前提是止损都按价成交，极端行情下这个前提不成立。
+
 ## 5. 接入你的策略（3 步）
 
 1. **写规格**：填 `docs/STRATEGY_TEMPLATE.md`，包括适用市场、入场信号、止损、仓位、离场、失效条件和对应的想法 id。
-2. **改策略**：编辑 `user_data/strategies/MyStrategy.py`。
+2. **改策略**：编辑 `user_data/strategies/MyStrategy.py`（或在默认的 `MartinLukPullback.py` 基础上改）。
    - 设置 `timeframe`。
    - 在 `populate_entry_trend()` 里写 `enter_long = 1`（做多）或 `enter_short = 1`（做空）和 `fw_stop`（绝对止损价：多单在下方、空单在上方），按需写 `fw_entry_cap`（最差可接受的入场价）和 `fw_entry_price`（挂单价，只在 `fw_entry.mode = limit` 时使用）。允许的方向在配置里设（第 4 节）。
    - 按需实现 `take_profit_legs()`（分批止盈）和 `strategy_exit()`（策略自己的离场）。
    - **删掉 `is_template = True`**；改了类名就同步修改配置里的 `"strategy"`。
+   - 换了策略后重新确认第 4 节的交易条件（可以用 `fwresearch limits` 按新策略推导）。
 3. **验证**：依次运行 `pytest -q` → `s03ft research g0`（前视偏差检查）→ 研究矩阵 → 统计检验（第 6 节）。
 
 接口说明在 `docs/FRAMEWORK.md`，可参考 `examples/strategies/SmaCrossExample.py` 的写法。
@@ -321,15 +420,39 @@ Vibe-Trading 只用于找想法和粗筛。它的回测按“下一根开盘调�
 
 | 来源 | 接入方式 | 费用 / 密钥 | 本框架里的用途 |
 |---|---|---|---|
-| [方程式新闻 EQN](https://eqn.news/api-docs) | REST `https://api.eqn.news/public/v1/news`（`coin`、`channel`、`before` 翻页）、WebSocket、RSS、MCP | 免费、不需要密钥；按 IP 限速（全部公开接口合计每 10 秒 30 次） | **推荐**，尚未接入守卫：中英文快讯与交易所公告，带币种标签；有 `tradfi`、`binance`、`hl`（Hyperliquid）等频道，适合美股永续与 Hyperliquid。正文为自动抓取和机器翻译，可能不准确 |
-| [BlockBeats](https://www.theblockbeats.info/) | REST（见 `docs/RESEARCH_LAB.md`） | 付费会员、需要 API Key（只放在 `/etc/s03/blockbeats.env`） | 已接入：新闻事件守卫的必需来源之一，另有 ETF 资金流、稳定币、持仓量等研究数据 |
-| [Odaily](https://www.odaily.news/) | 公开快讯接口 | 免费 | 已接入：新闻事件守卫的必需来源之一，历史可回填到 2018 年 |
+| [方程式新闻 EQN](https://eqn.news/api-docs) | REST `https://api.eqn.news/public/v1/news`（`coin`、`channel`、`before` 翻页）、WebSocket、RSS、MCP | 免费、不需要密钥；按 IP 限速（全部公开接口合计每 10 秒 30 次） | **已接入（v2.22）**：事件触发扫描（WebSocket 推送 + REST 每 5 秒兜底）；中英文快讯与交易所公告，带币种标签；有 `tradfi`、`binance`、`hl`（Hyperliquid）等频道，适合美股永续与 Hyperliquid。正文为自动抓取和机器翻译，可能不准确 |
+| [BlockBeats](https://www.theblockbeats.info/) | REST（见 `docs/RESEARCH_LAB.md`） | 付费会员、需要 API Key（只放在 `/etc/s03/blockbeats.env`） | 已接入：每 5 分钟周期采集的来源之一，另有 ETF 资金流、稳定币、持仓量等研究数据 |
+| [Odaily](https://www.odaily.news/) | 公开快讯接口 | 免费 | 已接入：每 5 分钟周期采集的来源之一，历史可回填到 2018 年 |
 
-EQN 要作为第三个守卫来源，需要先用 `news backfill` / `news replay` 同样的方法回放误报率，再决定是否接入（不会自动启用）。
+EQN 的 WebSocket 只推送主频道；币安公告、韩所、Hyperliquid、TradFi 等频道靠 REST 轮询（`channel=all`）。EQN 没有公开的使用条款，是否允许自动交易用途未知。
 
-### 新闻事件守卫：Odaily + BlockBeats（v2.5）
+### 新闻辅助交易（v2.22）
 
-只用来做两件事。一是**重大事件守卫**：按币种或交易所暂停新开仓，只收紧不放宽；守卫文件 30 分钟不更新就失效，不会卡住交易。二是**存档与历史回填**：作为候选因子去检验。不用新闻情绪调整仓位、杠杆或进出场。
+v2.21 及以前新闻只用来拦截新开仓；v2.22 起新闻也是交给策略的**信号数据**，例如某 DeFi 项目被盗时做空它的代币。
+
+| 环节 | 做法 |
+|---|---|
+| 采集 | 周期：Odaily + BlockBeats 每 5 分钟（`s03-news.timer`，写 `news_blocks.json`）。事件触发：EQN WebSocket 推送 + REST 每 5 秒兜底（`s03-news-eqn` 常驻服务，写 `news_events.json`，收到即写，每 30 秒心跳） |
+| 分类 | 类别 → 方向倾向：被盗、下架、执法、暂停提现、脱锚、宕机、大额解锁 = 利空；上新 = 利好。归属两种：`rule`（规则，币种必须是主语，只认 BTC / ETH / SOL / BNB / HYPE 和交易所）；`tag`（EQN 币种标签 + 同一句里的风险词，覆盖 DeFi 项目代币；主流币、稳定币不按标签归属，一条标了 3 个以上币不归属）。规则与时长全部是示例值 |
+| 给策略的数据 | 策略声明 `uses_news = True`，框架给数据框加 `news_bias`（-1 / +1 / 0）、`news_category`、`news_event_id`、`news_attribution`、`news_age_s`、`news_venue_risk`。做不做、做哪个方向、止损放哪由策略决定；要按事件下单时把 `news_event_id` 写进 `fw_news_ev` 列 |
+| 立即评估 | 框架每轮循环（约 5 秒）检查事件文件；出现新事件就让相关交易对本轮重新跑信号，不等下一根 K 线。dry-run 实测：事件写入到下单约 3.4 秒 |
+| 守卫（按方向） | 利空只拦做多、放行做空；利好只拦做空；交易所级事件拦该交易所的全部新开仓。文件 30 分钟不更新就忽略（不卡住交易），监控告警（EQN 文件 2 分钟） |
+| 新闻单的限制 | 同一事件在同一交易对只开一次；事件收到超过 300 秒、或新闻自带发布时间早于 900 秒，不算新事件（示例值）。止损、仓位、杠杆、总风险等检查与其他信号完全一样 |
+| 上线门槛 | dry-run 和官方模拟盘可以真实下新闻单；**实盘默认不下单，只写影子账本** `user_data/news_shadow.jsonl`（`fw_news.live_orders = false`）。研究判定通过后由你改成 `true` |
+| 研究 | 回测用事件历史：`python -m fwresearch news history --archive <存档> --out research/news_events_history.json`，再设 `S03_NEWS_EVENTS_HISTORY`；没有历史或覆盖不全时，判定最多“证据不足”。影子账本复盘：`python -m fwresearch news shadow --ledger user_data/news_shadow.jsonl --datadir <K 线目录>` |
+
+示例策略 `examples/strategies/NewsEventExample.py`：被盗 / 脱锚 / 下架做空，只用来验证接口能跑通，不代表有正期望。
+
+新闻交易的特有风险（模型推断，未经本框架数据验证）：
+- 新闻发出时价格多半已经反应，最差入场价（`fw_entry_cap`）会拒绝追价；
+- 标签归属可能出错（把损失币种或相关币种当成出事的币）；
+- 小币合约流动性差、点差大、可能临时下架或被交易所限制只减仓；
+- 做空遇到资金费率飙升或轧空；
+- 被盗后资金追回、项目方回购等消息会让价格快速反弹。
+
+### 新闻周期采集：Odaily + BlockBeats（v2.5）
+
+两件事。一是**重大事件**：v2.22 起按方向守卫并作为信号数据（见上一节）；守卫文件 30 分钟不更新就失效，不会卡住交易。二是**存档与历史回填**：作为候选因子去检验。框架不用新闻情绪自动调整仓位、杠杆或进出场。
 
 两个来源同时接入，都是必需来源：Odaily 免费，历史可回填到 2018 年；BlockBeats 付费会员，另有 ETF 资金流、稳定币、持仓量等数据。一家某轮失败时守卫状态为 `degraded`，另一家的封禁照常生效并告警。v2.5 起事件规则**只看正文、不看标题**（逐句判断）；在调规则时没看过的 7 个月数据上，封禁时间占比最高 3.6%，但命中里误报占多数。实测对比、规则说明和偏差见 `docs/RESEARCH_LAB.md` 的“新闻来源：BlockBeats 与 Odaily”。
 
@@ -388,7 +511,7 @@ sudo -u openclaw s03ft doctor
 | 交易以 `fw_invalid_stop:…` 离场 | 成交后止损无效（止损不在成交价的正确一侧——多单不低于、空单不高于成交价——超出上限、风险超预算或没有框架计划）：框架立即离场，原因写在日志 |
 | 只有多单（或只有空单） | 看配置的 `fw_trade_direction` 与 `fw_pair_directions`；`s03ft doctor` 会列出当前设置 |
 | `s03ft doctor` 提示配置写了 timeframe | 删掉配置里的 `timeframe`：它会覆盖策略周期（v2.5 及以前的配置写死了 1m） |
-| 某个币突然不再开新仓，日志里有 `news_block` | 新闻事件守卫（Odaily / BlockBeats）命中了这个币或交易所的重大事件（时长见 `docs/RESEARCH_LAB.md`）。用 `lab news blocks` 查看原因和到期时间；不要为了恢复交易去改规则 |
+| 某个币突然不再开某个方向的新仓，日志里有“新闻事件守卫” | 新闻事件守卫（EQN / Odaily / BlockBeats）命中了这个币（利空拦做多、利好拦做空）或交易所的重大事件（时长见 `docs/RESEARCH_LAB.md`）。用 `lab news blocks` 查看原因和到期时间；不要为了恢复交易去改规则 |
 | 守卫状态是 `stale` | 采集定时器 30 分钟没有更新（Key 失效、限额或网络）。交易程序已自动忽略守卫，修好采集后自动恢复 |
 | `openclaw` 提示 Node 版本不支持 | 2026.10.8 需要 Node ≥ 24.22.1 或 ≥ 26.12.1 |
 | `openclaw doctor` 提示沙箱会过滤 MCP 工具 | 用仓库里最新的 `openclaw.s03.json5`：研究 agent 已加 `tools.sandbox.tools.alsoAllow: ["vibe-trading__*"]` |

@@ -1,10 +1,21 @@
 {
-    "strategy": "MyStrategy",
+    "strategy": "MartinLukPullback",
     "fw_sim_only": true,
     "$schema": "https://schema.freqtrade.io/schema.json",
-    "max_open_trades": 3,
+    "max_open_trades": -1,
     "stake_currency": "USDT",
-    "stake_amount": "unlimited",
+    "stake_amount": 1,
+    "_stake_amount_说明": "v2.23：最大持仓数不限（max_open_trades = -1）时 freqtrade 要求 stake_amount 是数字；框架按 fw_limits 的单笔风险定仓，不使用这个值（只要不超过可用余额）",
+    "fw_limits": {
+        "_说明": "v2.24：留空（null）时用策略自带的默认值（MartinLukPullback：单笔 0.406%、总在险 2.03%，按你设定的 15% 最大回撤与回测推导）；填了数值就覆盖策略。空白模板 MyStrategy 没有默认值，必须填。corr_threshold、max_hold_days 为 null 时关闭。",
+        "risk_per_trade": null,
+        "max_open_risk": null,
+        "corr_threshold": null,
+        "max_hold_days": null
+    },
+    "fw_risk_scaling": {
+        "_说明": "v2.24：弹性风险。留空时用策略设定（MartinLukPullback：开启，最大回撤 15%）；可写 enabled、max_dd_pct、tiers、lookback_days 覆盖"
+    },
     "tradable_balance_ratio": 0.99,
     "dry_run": true,
     "dry_run_wallet": 10000,
@@ -60,6 +71,7 @@
         "order_book_top": 1,
         "price_last_balance": 0.0
     },
+    "custom_price_max_distance_ratio": 0.05,
     "exit_pricing": {
         "price_side": "other",
         "use_order_book": true,

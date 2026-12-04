@@ -220,7 +220,9 @@ def test_auto_rejects_invalid_signal_mode_and_limit_without_price():
     s = strat(config=cfg("auto"))
     assert not s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="post"), "long")
     assert not s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="limit"), "long")
-    assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="maker"), "long")
+    assert not s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, auto_tag(98.0, mode="maker"), "long")  # v2.21：拿不到订单簿
+    s.dp.orderbook = lambda p, n: {"bids": [[99.9, 1]], "asks": [[100.1, 1]]}
+    assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 99.9, "GTC", NOW, auto_tag(98.0, mode="maker"), "long")
 
 
 def test_auto_cancel_rules_follow_each_order():
@@ -303,6 +305,7 @@ def test_real_backtest_limit_mode(tmp_path):
            "-p", "SOL/USDT:USDT", "BTC/USDT:USDT", "--export", "trades", "--backtest-directory", str(tmp_path), "--cache", "none"]
     if os.environ.get("S03_FT_EXTRA_CONFIG"):
         cmd += ["-c", os.environ["S03_FT_EXTRA_CONFIG"]]
+    cmd += ["-c", str(ROOT / "tests" / "limits-test.json")]                 # v2.23：风险限制没有默认值（只用于测试的示例值）
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env={**os.environ, "S03_EVENTS_REQUIRED": "0"})
     assert r.returncode == 0, r.stderr[-2000:]
     assert "入场下单方式：limit" in r.stdout + r.stderr and "挂单撤单：max_wait" in r.stdout + r.stderr

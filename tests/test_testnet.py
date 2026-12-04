@@ -186,6 +186,7 @@ def test_real_freqtrade_refuses_mainnet_override(tmp_path):
            "--db-url", f"sqlite:///{tmp_path}/t.sqlite", "--logfile", str(tmp_path / "log")]
     if os.environ.get("S03_FT_EXTRA_CONFIG"):
         cmd[4:4] = ["-c", os.environ["S03_FT_EXTRA_CONFIG"]]
+    cmd += ["-c", str(ROOT / "tests" / "limits-test.json")]                 # v2.23：风险限制没有默认值（只用于测试的示例值）
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert r.returncode != 0
     log = (tmp_path / "log").read_text("utf-8") if (tmp_path / "log").exists() else ""
@@ -272,6 +273,7 @@ def test_real_freqtrade_refuses_when_demo_switched_off(tmp_path, e, override, ms
     cmd = ["freqtrade", "trade", "-c", str(testnet.config_path(ROOT, e))]
     if os.environ.get("S03_FT_EXTRA_CONFIG"):
         cmd += ["-c", os.environ["S03_FT_EXTRA_CONFIG"]]
+    cmd += ["-c", str(ROOT / "tests" / "limits-test.json")]                 # v2.23：风险限制没有默认值（只用于测试的示例值）
     cmd += ["-c", str(over), "--db-url", f"sqlite:///{tmp_path}/t.sqlite", "--logfile", str(tmp_path / "log")]
     try:
         r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=180)

@@ -99,6 +99,9 @@ def test_required_stress_follows_the_strategy(tmp_path, monkeypatch):
     monkeypatch.setenv("FW_STRATEGY", "MarketOnly")
     req = matrix.strategy_requirements()
     assert req["required_stress"] == ["cost2x", "stopslip"] and req["stress_waivers"]["fillthru"].startswith("每个信号")
+    monkeypatch.setattr(matrix, "live_entry_mode", lambda: "limit")            # v2.21：实盘配置是 limit，研究配置豁免也无效
+    assert "fillthru" in matrix.strategy_requirements()["required_stress"]
+    monkeypatch.setattr(matrix, "live_entry_mode", lambda: None)
     monkeypatch.setattr(matrix, "entry_mode", lambda: "limit")                 # 锁定挂单模式：不能豁免
     assert "fillthru" in matrix.strategy_requirements()["required_stress"]
     monkeypatch.setattr(matrix, "entry_mode", lambda: "auto")
@@ -189,8 +192,9 @@ def _feather(d, name, start, end, freq, drop=()):
     pd.DataFrame({"date": idx, "open": 1.0}).to_feather(d / name)
 
 
-def test_data_gaps_checks_end_and_internal_gaps(tmp_path):
+def test_data_gaps_checks_end_and_internal_gaps(tmp_path, monkeypatch):
     """审查 v2.7 P1-6：只检查第一天。现在查起点、终点、内部缺口、比其他交易对早结束。"""
+    monkeypatch.setenv("S03_TIMEFRAME_DETAIL", "none")                      # 撮合明细数据另有测试（v2.21）
     d = tmp_path / "okx" / "futures"
     d.mkdir(parents=True)
     for b in ("BTC", "ETH"):
@@ -331,3 +335,42 @@ def test_portfolio_verify_reruns_without_touching_latest(pf, monkeypatch, capsys
 def test_fingerprint_paths_are_posix(monkeypatch):
     monkeypatch.chdir(ROOT)
     assert all("\\" not in f for f in matrix.fingerprint_files())
+
+
+def test_timeframe_detail_is_used_and_its_data_checked(tmp_path, monkeypatch):
+    """v2.21（审计 M1）：回测默认用 1m 撮合明细；缺 1m 数据算数据缺口（判定最多“证据不足”）。"""
+    monkeypatch.delenv("S03_TIMEFRAME_DETAIL", raising=False)
+    assert matrix.timeframe_detail() == "1m"
+    d = tmp_path / "okx" / "futures"
+    d.mkdir(parents=True)
+    n = "BTC_USDT_USDT"
+    _feather(d, f"{n}-1d-futures.feather", "2023-12-01", "2024-03-31", "1D")
+    _feather(d, f"{n}-15m-futures.feather", "2024-01-01", "2024-03-31", "15min")
+    _feather(d, f"{n}-1h-mark.feather", "2024-01-01", "2024-03-31", "1h")
+    _feather(d, f"{n}-1h-funding_rate.feather", "2024-01-01", "2024-03-31", "8h")
+    kw = dict(timeframe="15m", data_dir=tmp_path, exchange="okx", pairs=["BTC/USDT:USDT"])
+    g = matrix.data_gaps("20240101-20240331", **kw)
+    assert len(g) == 1 and "1m 撮合明细" in g[0]
+    _feather(d, f"{n}-1m-futures.feather", "2024-01-01", "2024-03-31", "1min")
+    assert matrix.data_gaps("20240101-20240331", **kw) == []
+    calls = []
+    monkeypatch.setattr(matrix.subprocess, "run", lambda cmd, **k: calls.append(cmd) or type("R", (), {"returncode": 1, "stderr": "x"})())
+    matrix.run_freqtrade("base", "20240101-20240131", ["BTC/USDT:USDT"], tmp_path / "out")
+    assert calls and calls[0][calls[0].index("--timeframe-detail") + 1] == "1m"
+    monkeypatch.setenv("S03_TIMEFRAME_DETAIL", "none")
+    calls.clear()
+    matrix.run_freqtrade("base", "20240101-20240131", ["BTC/USDT:USDT"], tmp_path / "out")
+    assert "--timeframe-detail" not in calls[0]
+
+
+def test_live_config_entry_mode_tightens_requirements(tmp_path, monkeypatch):
+    """v2.21（审计 M2）：研究配置是 taker、实盘配置是 limit 时，fillthru 仍然必需且不能豁免。"""
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"fw_entry": {"mode": "limit"}}), "utf-8")
+    res = tmp_path / "research.json"
+    res.write_text(json.dumps({"fw_entry": {"mode": "taker"}}), "utf-8")
+    monkeypatch.setenv("S03_LIVE_CONFIG", str(live))
+    monkeypatch.setattr(matrix, "CONFIG", str(res))
+    assert matrix.entry_mode() == "taker" and matrix.live_entry_mode() == "limit"
+    monkeypatch.setenv("S03_LIVE_CONFIG", str(tmp_path / "missing.json"))
+    assert matrix.live_entry_mode() is None

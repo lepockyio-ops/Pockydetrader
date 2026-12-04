@@ -10,13 +10,17 @@
 | `user_data/strategies/MyStrategy.py` | **空白策略模板**（默认） |
 | `examples/strategies/SmaCrossExample.py` | 示例策略（只用于验证框架） |
 | `docs/STRATEGY_TEMPLATE.md`、`docs/FRAMEWORK.md` | 策略规格填写模板、框架说明 |
-| `user_data/config.json` | Binance 期货、逐仓、5 个交易对（含 HYPE）、最多 3 笔、交易所端市价止损、dry_run、`"strategy"` |
+| `user_data/config.json` | Binance 期货、逐仓、5 个交易对（含 HYPE）、持仓数不限（v2.23）、`fw_limits` 必填、交易所端市价止损、dry_run、`"strategy"`（默认 MartinLukPullback） |
 | `user_data/config-private.example.json` | 密钥与 API 服务器模板（本地调试用） |
 | `user_data/config-test-okx.json` | OKX 配置：本地试跑、或所在地区访问不了 Binance 时下载数据 / 回测用 |
 | `monitor/` | 行情监控与告警、白名单代理、官方事件日历、复盘指标 |
 | `research/matrix.py` | 研究矩阵（策略名读配置或 `FW_STRATEGY`） |
 | `s03ft/` | 给 OpenClaw agent 的统一命令行 |
 | `deploy/` | 一键部署、systemd、sudoers、4 个 agent 的工作区与技能 |
+| `user_data/strategies/fw_news.py`、`fwresearch/news_events.py`、`fwresearch/eqn.py` | 新闻事件（v2.22）：给策略的数据列与按方向守卫、事件分类与事件文件、EQN 事件触发扫描 |
+| `user_data/strategies/MartinLukPullback.py` | **默认策略**（v2.23）：趋势回踩代理，未经验证 |
+| `fwresearch/limits.py`、`research/limits-measure.json` | 按回测推导交易限制（v2.23）；测量配置不是建议值 |
+| `examples/strategies/NewsEventExample.py` | 新闻事件做空示例（只用于验证接口） |
 | `fwresearch/` | 研究前端：想法登记簿、因子库与检验、统计检验、Vibe-Trading 桥接与白名单代理（与 hyper-trader 共用） |
 | `tests/` | 约 280 个测试：框架护栏（随机性质测试）、空白模板、示例策略、freqtrade 实际回测、监控、部署、命令行、研究前端 |
 
@@ -59,6 +63,19 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
 - 未测：测试环境连不上 Binance，WebSocket 地址（`/market/stream`）和 REST 预热需在你本机确认；
   dry-run 下 freqtrade 是否在 `/status` 的 orders 里显示模拟止损单也要确认，否则把 `require_exchange_stop` 设为 false。
 
+## MartinLukPullback 审查结论（2026-12，基于你的交接文档与 Binance Demo 的 44 笔 dry-run）
+
+| 结论 | 标签 |
+|---|---|
+| 44 笔 dry-run 交易都能用当前信号代码逐笔复现（信号逻辑与运行版本一致） | 数据证实 |
+| 运行期间有 3 次重启（11-08 16:46、11-10 13:05、11-28 18:07 JST）；框架基类在 11-20 被替换，前后不是同一版本 | 数据证实 |
+| 期间 BTC 下跌 21.3%；止损保护（StoplossGuard）锁定开仓约 50% 的时间，样本被保护机制大幅截断 | 数据证实 |
+| dry-run 的止损成交价偏乐观（按止损价成交，没有滑点）；第 4 笔是“幻影止损”（dry-run 判定止损但行情未必能成交） | 数据证实 |
+| 44 笔不足以判断策略有稳定优势；胜率、盈亏比与市场方向的关系不能当作因果 | 现有资料无法判断 |
+| 2026-08-01 至 12-03 OKX 五个币的测量回测：224 笔，最大回撤 36.95R，最长连亏 19 笔（见 README 第 4 节） | 数据证实（仅此样本） |
+
+v2.23 把它设为默认策略只是方便运行；它没有通过本框架的研究判定（G1–G8），实盘前必须先过研究流程。
+
 ## 已知问题
 
 - **部分成交（部分修复，v2.7–v2.8）**：入场单部分成交、仍挂着时，交易所上没有止损。框架会撤掉剩余部分，撤单完成后立即挂止损。
@@ -68,6 +85,24 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
   freqtrade 的同步请求不读系统代理和证书设置时会失败（本机专属附加配置里给 `ccxt_config` 加 `"requests_trust_env": true`，并设置
   `REQUESTS_CA_BUNDLE`；只在需要代理的机器上，不进仓库）。没有成交的交易 `close_profit` 由 0 改为空值（框架止损保护已按此处理）；
   custom data 的键改为不区分大小写的精确匹配；回测的最小 / 最大下单额按杠杆计算。回测缓存仍不含框架基类，研究脚本与测试一律 `--cache none`。
+- **新闻辅助交易（v2.22）的限制**：
+  - 立即重新评估依赖 freqtrade 私有属性 `_IStrategy__last_candle_seen_per_pair`（2026.10）；freqtrade 改名后会退化为“等下一根 K 线”，不会报错。
+  - 事件文件只靠修改时间判断新鲜度；EQN 两条通道都失败时文件仍会心跳（`ok = false`），框架照常读已有事件，监控只在文件停更时告警。
+  - 标签归属（tag）没有经过回放验证误报率；BlockBeats 规则在 1 周快讯和 6 个历史事件上人工调整过，有过拟合风险。
+  - 回填历史的收到时间就是发布时间，删除的快讯不在里面；回测新闻信号偏乐观（另加 60 秒延迟只是部分修正）。
+  - 影子账本复盘不扣成本、不考虑成交与流动性，只是描述。
+- **外部审计 v2.20（v2.21 已修）**：
+  - H1 重启后 STOPPED：`config.json`、`ft-api.json` 没写 `initial_state`，freqtrade 默认 STOPPED（`freqtradebot.py:164-165`），只报心跳不跑交易循环。
+    已改为 `paused` 并加 `bot_stopped` 告警。注意：运行中的 MartinLukPullback（Binance Demo 配置）同样没写 `initial_state`，需要你在那套配置里自行补上。
+  - H2 价格夹取：实盘 `get_valid_price` 夹到 ±2%（`freqtradebot.py:2829-2836`），回测只夹到 K 线高低（`backtesting.py:1043-1061`）。已加计划边界核对。
+    审计说“成交得更多”不准确：夹过的价格（例如做多挂卖一 × 0.98）通常要回落才成交；但入场条件被违反、回测与实盘分叉成立。
+  - H3 止损单缺失：`create_stoploss_order` 遇 `ExchangeError` 只记日志（`freqtradebot.py:1623-1635`），实盘开着交易所端止损时不做本地止损检查
+    （`interface.py:1651-1653`）。已改为核对 `open_sl_orders` 并在缺失 60 秒后离场。限制：交易所故障时市价离场同样可能失败，freqtrade 每轮重试。
+  - M1 回测撮合粒度：已默认 `--timeframe-detail 1m`；代价是回测更慢、需要 1 分钟数据。
+  - M2 挂单压力：研究层原本已强制（`matrix.strategy_requirements` + 判定读运行清单），缺口是只看研究配置；现在同时看实盘配置。
+  - M3 总开关：已加，可选、默认关闭。自动全部平仓可能在最差价位成交，是否启用、阈值多少由你决定。
+  - Low：新闻守卫失效改为监控告警（框架仍放行）；maker 无订单簿改为拒绝入场；定仓权益不含浮动盈亏未改（偏差受 1.5% 总风险上限约束，
+    另乘 `tradable_balance_ratio` 0.99）；数值精度未改。
 - **默认开放所有入场方式（v2.20）**：`fw_entry.mode` 默认 auto，策略逐个信号选；所有配置的 `unfilledtimeout.entry` 改为 60 分钟（硬上限），
   直接成交单 3 分钟未成交改由框架的 `check_entry_timeout` 撤单。风险（模型推断）：如果框架的撤单回调失效，直接成交单最多会挂到 60 分钟才由 freqtrade 撤掉
   （回调本身出错时按撤单处理，已有测试）。

@@ -186,7 +186,7 @@ def strategy_info(research: bool = False) -> dict:
             name = json.loads(p.read_text("utf-8")).get("strategy")
         except (OSError, ValueError):
             continue
-    name = name or "MyStrategy"
+    name = name or "MartinLukPullback"
     found = None
     for d in (HOME / "user_data" / "strategies", HOME / "examples" / "strategies"):
         for f in d.glob("*.py") if d.exists() else []:
