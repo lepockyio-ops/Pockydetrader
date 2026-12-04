@@ -62,6 +62,35 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
 - **自动归类（v2.18，`fw_assets.auto_class`）**：类别打开 `auto_tradfi` 时，`asset_class(pair)` 先看 `pairs` 的显式声明，再用 `dp.market(pair)`
   判断交易所是否标为 TradFi，且代码（含去掉 HIP-3 前缀后的代码）不在 `DEFAULT_TRADFI_EXCLUDE`（`exclude_defaults`）和 `exclude`（正则）里，满足就归到这个类别。
   只能有一个类别打开它。被排除的 TradFi 合约不属于任何类别，入场检查照旧拒绝（fail-closed）。
+- **风险限制（v2.23）**：`risk_per_trade`、`max_open_risk`、`corr_threshold`、`max_hold_days` 在 `FW_DEFAULTS` 里是 None。
+  参数优先级：`FW_DEFAULTS` < 策略 `framework_params` < 配置 `fw_limits`（`config_limits()`）< 研究方案覆盖。
+  `limits_problems()`：前两项必填（0 到 1 之间，总在险 ≥ 单笔），`bot_start` 不通过就报错（空白模板除外），`_confirm_entry` 也会拒绝；
+  `stake_for` 没有单笔风险时抛错（定仓返回 0）。`corr_threshold` 为 None 时 `_corr_ok` 直接通过；`max_hold_days` 为 None 时不按时长离场。
+  资产类别的 `params` 在框架值为 None 时直接生效（视为更严格）。配置的 `max_open_trades = -1` 时 freqtrade 要求 `stake_amount` 是数字，
+  框架按风险定仓、不使用它。测试用 `tests/conftest.py` 注入 v2.22 以前的示例值（`TEST_LIMITS`），`@pytest.mark.real_defaults` 测真实状态。
+- **新闻辅助交易（v2.22，`fw_news.py`；采集在 `fwresearch/news_events.py`、`fwresearch/eqn.py`）**：
+  - 事件：`target`（币或 `@交易所`）、`category`、`bias`（bearish / bullish）、`attribution`（rule / tag）、`received_utc`、
+    `published_utc`、`until_utc`。来源文件：`news_events_file`（EQN，实时）、`news_file`（BlockBeats / Odaily，按类别换算），
+    回测用 `news_history_file`。同一（目标, 类别）30 分钟内合并。
+  - `uses_news = True` 的策略：`advise_entry` 先加 `fw_news.COLUMNS` 再调用 `populate_entry_trend`。实盘只有最后一行可能带事件
+    （事件收到后 `signal_max_age_s` 秒内，且发布时间不早于 `max_publish_age_s`）；回测放在“收盘时间 ≥ 收到时间 + `backtest_latency_s`”
+    的第一行（下一根开盘成交）。周期越长，回测与实盘的入场时间差越大，新闻策略建议用短周期。
+  - 信号行写 `fw_news_ev` → 入场计划 `n=`。`_confirm_entry`：同一事件同一交易对只开一次；`_live_real()`（dry_run = false 且不是
+    `fw_testnet_only`）且 `fw_news.live_orders = false` 时写影子账本并拒绝。成交后写 custom data `fw_news_event`。
+  - `_news_block(pair, now, is_short)`：利空拦做多、利好拦做空、`@交易所` 拦全部；`news_venue` 为空时取配置里的交易所。
+    回测只在设置了事件历史时生效。
+  - `_news_trigger`（`bot_loop_start` 调用，在 freqtrade 的 `analyze` 之前）：出现新事件时删掉 freqtrade 记住的
+    `_IStrategy__last_candle_seen_per_pair[pair]`，本轮就会重新分析这个交易对。依赖 freqtrade 2026.10 的这个私有属性，升级 freqtrade 时要复查
+    （测试 `test_trigger_reanalyzes_affected_pairs` 与 dry-run 实测）。
+- **运行安全（v2.21，外部审计）**：
+  - `_confirm_entry` 在计划解析后核对下单价不越过 `cap`（limit 方式还有 `entry`），容差 `stop_adopted_tol`；原因是 freqtrade 实盘的
+    `get_valid_price` 会把 `custom_entry_price` 夹到对手价 ± `custom_price_max_distance_ratio`，回测不夹。
+  - `_stop_adopted`：`_live_exchange_stop()`（`dry_run = false`、开着交易所端止损、非回测）时，`trade.open_sl_orders` 为空就不算采用。
+    `_exchange_stop_missing`：有持仓、没有挂着的止损单，首次发现记 `sl_missing_since`，超过 `stop_missing_exit_sec` 返回 `fw_no_exchange_stop`
+    （计入止损类离场 `FW_STOP_EXIT_PREFIXES`）。
+  - 总开关 `fw_ops`：`bot_loop_start` 按当日起始权益计算回撤并写状态文件；`custom_exit` 最先检查（`fw_kill`），`_confirm_entry` 拒绝入场。
+  - `version_info()`：代码文件 SHA-256 与最终生效参数（去掉凭据字段）的哈希，启动时记日志；`_bind_stop` 写 `fw_version`、`fw_plan`；
+    `order_filled` → `_record_execution` 写 `exec_entry` / `exec_exit`（回测里 freqtrade 同样调用 `order_filled`）。
 - **入场下单方式（v2.19，`fw_entry.py`；v2.20 默认 auto）**：配置 `fw_entry.mode` = auto / taker / maker / limit。auto 时每个信号的方式由
   `fw_entry.effective_mode`决定：信号行 `fw_entry_mode`（存进计划的 `m=`），没写时有挂单价 → limit，否则 → taker；
   撤单规则也按每笔订单实际的方式（直接成交单 `taker_wait_min` 后由框架撤单）。`custom_entry_price` 按模式定挂单价（maker 读

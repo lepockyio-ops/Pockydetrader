@@ -35,7 +35,7 @@ def _strat(tmp_path, blocks, generated=NOW, runmode="dry_run"):
         runmode = _RM()
 
     s.dp = _DP()
-    FrameworkStrategy._news_cache = (None, None)
+    FrameworkStrategy._news_cache = {}
     return s, str(f)
 
 

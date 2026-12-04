@@ -1,0 +1,33 @@
+[Unit]
+Description=S03 方程式新闻（EQN）事件触发扫描：WebSocket 推送 + REST 每 5 秒兜底，收到即分类写 news_events.json（v2.22）
+After=network-online.target
+Wants=network-online.target
+# 和 s03-news.timer（BlockBeats / Odaily 每 5 分钟）并行。文件每 30 秒心跳一次；监控对 2 分钟没更新告警（news_guard_stale，SYSTEM:eqn）。
+# EQN 公开接口不需要密钥。用 freqtrade 的虚拟环境（WebSocket 依赖 websockets 已随 freqtrade 安装）。
+
+[Service]
+Type=simple
+User=s03trader
+Group=s03trader
+WorkingDirectory=/opt/s03/ft-s03
+StateDirectory=s03-news
+StateDirectoryMode=0755
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/s03/venv/bin/python -m fwresearch news eqn-run --archive /var/lib/s03-news/archive --events-out /var/lib/s03-news/news_events.json --poll-s 5
+Restart=always
+RestartSec=10
+ReadWritePaths=/var/lib/s03-news
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

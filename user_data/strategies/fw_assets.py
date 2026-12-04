@@ -137,6 +137,9 @@ def merge_params(base: dict, params: dict, cls_name: str = "") -> dict:
         if k not in STRICTER:
             raise ValueError(f"资产类别 {cls_name}：参数 {k} 不能按类别覆盖；可覆盖：{sorted(STRICTER)}")
         v = float(v)
+        if base.get(k) is None:                    # v2.23：框架没有设定（关闭或必须由用户设定）：类别设定的值就是更严格的
+            out[k] = v
+            continue
         b = float(base[k])
         if (STRICTER[k] == "le" and v > b + 1e-12) or (STRICTER[k] == "ge" and v < b - 1e-12):
             raise ValueError(f"资产类别 {cls_name}：{k}={v} 比框架设置 {b} 更宽松（类别参数只能更严格）")
