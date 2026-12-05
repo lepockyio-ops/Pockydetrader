@@ -1,7 +1,3 @@
-# Pockydetrader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · v2.26 · 默认策略 MartinLukPullback）
-
-仓库：https://github.com/lepockyio-ops/Pockydetrader（v2.26 起由 freq-trader 改名；Python 包名 `s03ft`、`fwresearch` 不变）。
-
 这是一个基于 [freqtrade](https://www.freqtrade.io/) 2026.10、**不含交易策略的框架**，交易规则由你写成一个继承 `FrameworkStrategy` 的策略接入。框架已经提供：
 
 - 风控：止损护栏、按风险定仓、逐仓杠杆与强平距离、事件窗口、总风险与相关性、交易所端止损、Protections；
