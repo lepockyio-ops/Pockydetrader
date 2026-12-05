@@ -38,11 +38,14 @@ from pathlib import Path
 import pandas as pd
 
 BIAS = {"security": "bearish", "delisting": "bearish", "enforcement": "bearish", "withdrawal_halt": "bearish",
-        "depeg": "bearish", "outage": "bearish", "unlock": "bearish", "listing": "bullish"}
+        "depeg": "bearish", "outage": "bearish", "unlock": "bearish", "listing": "bullish", "macro": "neutral"}
 DEFAULTS = {"live_orders": False, "signal_max_age_s": 300, "max_publish_age_s": 900, "backtest_latency_s": 60,
-            "shadow_file": "news_shadow.jsonl", "reanalyze": True}
+            "shadow_file": "news_shadow.jsonl", "reanalyze": True,
+            # v2.25：宏观数据发布守卫（并入新闻）：快讯确认了发布时间（预告）或已经公布（确认）后，在发布前 / 后这么多分钟内
+            # 拒绝一切新开仓。可关闭；没有相关快讯时不拦（不是必要条件）。时长是示例值。
+            "macro_guard": True, "macro_before_min": 120, "macro_after_min": 60}
 MERGE_MIN = 30
-COLUMNS = ("news_bias", "news_category", "news_event_id", "news_attribution", "news_age_s", "news_venue_risk")
+COLUMNS = ("news_bias", "news_category", "news_event_id", "news_attribution", "news_age_s", "news_venue_risk", "news_macro")
 
 
 def settings(config: dict) -> dict:
@@ -58,8 +61,11 @@ def settings(config: dict) -> dict:
             raise ValueError(f"fw_news.{k} 必须为正")
     if float(c["backtest_latency_s"]) < 0:
         raise ValueError("fw_news.backtest_latency_s 不能为负")
-    if not isinstance(c["live_orders"], bool) or not isinstance(c["reanalyze"], bool):
-        raise ValueError("fw_news.live_orders / reanalyze 必须是 true 或 false")
+    if not all(isinstance(c[k], bool) for k in ("live_orders", "reanalyze", "macro_guard")):
+        raise ValueError("fw_news.live_orders / reanalyze / macro_guard 必须是 true 或 false")
+    for k in ("macro_before_min", "macro_after_min"):
+        if isinstance(c[k], bool) or not isinstance(c[k], (int, float)) or float(c[k]) < 0:
+            raise ValueError(f"fw_news.{k} 必须是不小于 0 的分钟数")
     return c
 
 
@@ -91,7 +97,8 @@ def from_blocks(data: dict | None) -> list[dict]:
         out.append({"id": hashlib.sha1(f"{b['target']}|{cat}|{b.get('news_id')}|{b.get('source')}".encode()).hexdigest()[:10],
                     "target": b["target"], "category": cat, "bias": BIAS[cat], "attribution": "rule",
                     "received_utc": rec, "published_utc": None, "until_utc": b.get("until_utc"),
-                    "source": b.get("source", ""), "title": b.get("title", ""), "url": b.get("link", "")})
+                    "source": b.get("source", ""), "title": b.get("title", ""), "url": b.get("link", ""),
+                    **({"scheduled_utc": b["scheduled_utc"]} if b.get("scheduled_utc") else {})})
     return out
 
 
@@ -103,7 +110,11 @@ def merge(events: list[dict]) -> list[dict]:
         if r is None or e.get("category") not in BIAS:
             continue
         same = next((x for x in out if x["target"] == e["target"] and x["category"] == e["category"]
-                     and abs(_t(x["received_utc"]) - r) <= timedelta(minutes=MERGE_MIN)), None)
+                     and ((abs(_t(x["scheduled_utc"]) - _t(e["scheduled_utc"])) <= timedelta(minutes=15)
+                           or (e.get("attribution") == "released"
+                               and timedelta(0) <= _t(e["scheduled_utc"]) - _t(x["scheduled_utc"]) <= timedelta(hours=6)))
+                          if x.get("scheduled_utc") and e.get("scheduled_utc")
+                          else abs(_t(x["received_utc"]) - r) <= timedelta(minutes=MERGE_MIN))), None)
         if same:
             if str(e.get("until_utc") or "") > str(same.get("until_utc") or ""):
                 same["until_utc"] = e["until_utc"]
@@ -142,9 +153,34 @@ def active(events: list[dict], now: datetime) -> list[dict]:
     return [e for e in events if (_t(e.get("received_utc")) or now) <= now < (_t(e.get("until_utc")) or now)]
 
 
-def guard(events: list[dict], coin: str, venue: str, is_short: bool, now: datetime) -> str | None:
-    """按方向的守卫（v2.22）：交易所级事件拦全部；利空只拦做多；利好只拦做空。返回原因或 None。"""
+def macro_window(e: dict, cfg: dict) -> tuple[datetime, datetime] | None:
+    s = _t(e.get("scheduled_utc"))
+    if e.get("category") != "macro" or s is None:
+        return None
+    return s - timedelta(minutes=float(cfg["macro_before_min"])), s + timedelta(minutes=float(cfg["macro_after_min"]))
+
+
+def in_macro_window(events: list[dict], now: datetime, cfg: dict) -> dict | None:
+    """当前是否在某个宏观发布窗口里（只用已经收到的快讯：收到之前不知道有这个事件）。"""
+    if not cfg.get("macro_guard"):
+        return None
+    for e in events:
+        w = macro_window(e, cfg)
+        r = _t(e.get("received_utc"))
+        if w and r and r <= now and w[0] <= now <= w[1]:
+            return e
+    return None
+
+
+def guard(events: list[dict], coin: str, venue: str, is_short: bool, now: datetime, cfg: dict | None = None) -> str | None:
+    """按方向的守卫（v2.22）：交易所级事件拦全部；利空只拦做多；利好只拦做空。
+    v2.25：宏观发布窗口（快讯确认的 CPI、非农、议息等）拦全部方向。返回原因或 None。"""
+    m = in_macro_window(events, now, cfg or DEFAULTS)
+    if m:
+        return f"macro:{m['target'][2:]}@{m['scheduled_utc'][:16]}"
     for e in active(events, now):
+        if e.get("category") == "macro":
+            continue
         tgt = e["target"]
         if tgt == f"@{venue.lower()}":
             return f"{e['category']}:{tgt}"
@@ -163,7 +199,7 @@ def is_fresh(e: dict, now: datetime, cfg: dict) -> bool:
 
 def _empty(index) -> pd.DataFrame:
     return pd.DataFrame({"news_bias": 0, "news_category": None, "news_event_id": None, "news_attribution": None,
-                         "news_age_s": float("nan"), "news_venue_risk": 0}, index=index)
+                         "news_age_s": float("nan"), "news_venue_risk": 0, "news_macro": 0}, index=index)
 
 
 def _row(e: dict, age: float) -> dict:
@@ -184,6 +220,8 @@ def live_columns(dates: pd.Series, coin: str, venue: str, events: list[dict], no
             out.at[last, k] = v
     if any(e["target"] == f"@{venue.lower()}" for e in active(events, now)):
         out.at[last, "news_venue_risk"] = 1
+    if in_macro_window(events, now, cfg):
+        out.at[last, "news_macro"] = 1
     return out
 
 
@@ -196,6 +234,12 @@ def backtest_columns(dates: pd.Series, tf_seconds: int, coin: str, venue: str, e
     d = pd.to_datetime(dates, utc=True)
     close_t = d + pd.Timedelta(seconds=tf_seconds)
     lat = pd.Timedelta(seconds=float(cfg["backtest_latency_s"]))
+    for e in events:                                   # v2.25：宏观发布窗口（收到时间 + 延迟之后才算知道）
+        w = macro_window(e, cfg) if cfg.get("macro_guard") else None
+        if w:
+            known = pd.Timestamp(_t(e["received_utc"])) + lat
+            m = (close_t >= max(pd.Timestamp(w[0]), known)) & (close_t <= pd.Timestamp(w[1]))
+            out.loc[m[m].index, "news_macro"] = 1
     for e in sorted((x for x in events if x["target"] == coin.upper()), key=lambda x: x["received_utc"]):
         r = pd.Timestamp(_t(e["received_utc"]))
         pos = int(close_t.searchsorted(r + lat, side="left"))

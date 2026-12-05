@@ -82,6 +82,9 @@ def test_framework_reads_event_file_and_blocks_when_stale(tmp_path):
     ec.write_atomic(str(f), ec.build(_texts(), None, NOW, 35))
     strat = MyStrategy.__new__(MyStrategy)
     strat.framework_params = {"event_file": str(f), "event_file_required": True}
+    assert not strat._in_event_window(pd.Timestamp("2026-10-28T17:00:00Z"))   # v2.25：官方日历守卫默认关闭
+    assert not strat._event_calendar_stale(NOW)
+    strat.framework_params = {"event_file": str(f), "event_file_required": True, "event_calendar_guard": True}
     assert strat._in_event_window(pd.Timestamp("2026-10-28T17:00:00Z"))
     assert not strat._in_event_window(pd.Timestamp("2026-10-27T12:00:00Z"))
     assert not strat._event_calendar_stale(NOW)                       # v2.16：用测试的固定时间（不随运行日期过期）

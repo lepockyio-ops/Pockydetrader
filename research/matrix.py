@@ -70,7 +70,7 @@ VARIANTS = {                                    # 方案 → (框架参数覆盖
     # v2.19：挂单模式（maker / limit）的成交压力——挂单价往更难成交的方向挪 0.1 个百分点（示例值），近似“价格要穿过挂单价才成交”
     "fillthru": ({"research_limit_penetration_pct": 0.1}, []),
 }
-FINGERPRINT_ENV = ("FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
+FINGERPRINT_ENV = ("S03_EVENT_CALENDAR_GUARD", "FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
                    "S03_TIMEFRAME_DETAIL", "S03_LIVE_CONFIG", "S03_NEWS_EVENTS_HISTORY")
 
 
@@ -603,7 +603,12 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
         if req.get("uses_news"):
             res["data_gaps"] += news_history_gaps(timerange)
             res["news_notes"] = news_history_notes()
-        if not EVENTS.exists():
+        if os.environ.get("S03_EVENT_CALENDAR_GUARD") != "1":       # v2.25：日历守卫默认关闭，宏观事件由新闻守卫处理
+            nh = os.environ.get("S03_NEWS_EVENTS_HISTORY", "")
+            res.setdefault("news_notes", [])
+            if not (nh and Path(nh).exists()):
+                res["news_notes"].append("没有新闻事件历史：回测里没有宏观发布守卫（实盘在快讯确认的 CPI、非农、议息等前后不开仓）")
+        elif not EVENTS.exists():
             res["data_gaps"].append("没有历史事件文件：回测里没有事件窗口（实盘会在事件前 2 小时到后 1 小时拒绝开仓）")
 
 

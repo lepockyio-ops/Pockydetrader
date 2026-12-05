@@ -382,6 +382,19 @@ def build_blocks(items: list[dict], now: datetime) -> list[dict]:
                             "source": i.get("source", "blockbeats"), "news_id": i.get("id"), "title": i.get("title", "")[:200],
                             "excerpt": body_text(i.get("content", ""))[:200], "link": i.get("link", ""),
                             "received_at": i["received_at"]}
+    from fwresearch import news_events as ne            # v2.25：宏观数据发布（预告 / 已公布）也写进守卫文件，供框架的宏观守卫用
+    kept: list[dict] = []
+    for i in sorted(items, key=lambda x: x.get("create_time_utc") or x.get("received_at") or ""):
+        for e in ne.macro_events_for_item(i):
+            if e["until_utc"] <= now.isoformat() or any(k["target"] == e["target"] and ne.same_macro(k, e) for k in kept):
+                continue                                        # 同一事件（含公布后几小时内的回顾报道）只留一条
+            kept.append(e)
+            key = (e["target"], e["scheduled_utc"])
+            if key not in out:
+                out[key] = {"target": e["target"], "category": "macro", "scheduled_utc": e["scheduled_utc"],
+                            "until_utc": e["until_utc"], "attribution": e["attribution"], "source": i.get("source", "blockbeats"),
+                            "news_id": i.get("id"), "title": i.get("title", "")[:200], "excerpt": body_text(i.get("content", ""))[:200],
+                            "link": i.get("link", ""), "received_at": i["received_at"]}
     return sorted(out.values(), key=lambda b: (b["target"], b["category"]))
 
 
@@ -421,6 +434,8 @@ def load_blocks(path: str | None, now: datetime | None = None, max_age_min: floa
 def blocked(coin: str, venue: str, blocks: list[dict]) -> dict | None:
     """这个币（或它所在的交易所）当前有没有封禁。返回第一条命中的封禁。"""
     for b in blocks:
+        if b.get("category") == "macro":                    # 宏观发布按时间窗口判断，见 user_data/strategies/fw_news.py
+            continue
         if b["target"] == coin.upper() or b["target"] == f"@{venue.lower()}":
             return b
     return None

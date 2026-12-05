@@ -1,4 +1,4 @@
-"""freq-trader 的研究前端接入：逐笔 R 口径、s03ft lab 的权限边界、默认数据目录。"""
+"""Pockydetrader 的研究前端接入：逐笔 R 口径、s03ft lab 的权限边界、默认数据目录。"""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,4 @@
-# freq-trader 参考手册（文件、已验证项、监控、已知问题）
+# Pockydetrader 参考手册（文件、已验证项、监控、已知问题）
 
 快速上手见仓库根目录的 `README.md`；给 AI agent 的守则见 `AGENTS.md`；OpenClaw 落地见 `OPENCLAW.md`。
 
@@ -19,6 +19,7 @@
 | `deploy/` | 一键部署、systemd、sudoers、4 个 agent 的工作区与技能 |
 | `user_data/strategies/fw_news.py`、`fwresearch/news_events.py`、`fwresearch/eqn.py` | 新闻事件（v2.22）：给策略的数据列与按方向守卫、事件分类与事件文件、EQN 事件触发扫描 |
 | `user_data/strategies/MartinLukPullback.py` | **默认策略**（v2.23）：趋势回踩代理，未经验证 |
+| `s03ft/testnet_ops.py` | 官方模拟盘交易对体检与只读对账（v2.26） |
 | `fwresearch/limits.py`、`research/limits-measure.json` | 按回测推导交易限制（v2.23）；测量配置不是建议值 |
 | `examples/strategies/NewsEventExample.py` | 新闻事件做空示例（只用于验证接口） |
 | `fwresearch/` | 研究前端：想法登记簿、因子库与检验、统计检验、Vibe-Trading 桥接与白名单代理（与 hyper-trader 共用） |

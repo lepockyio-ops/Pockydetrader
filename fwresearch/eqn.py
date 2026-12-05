@@ -33,7 +33,7 @@ from fwresearch import news_events as ne
 
 REST = "https://api.eqn.news/public/v1"
 WS = "wss://api.eqn.news/public/ws"
-UA = "s03-news/2.22 (+freq-trader-framework)"
+UA = "s03-news/2.26 (+Pockydetrader)"
 logger = logging.getLogger("eqn")
 
 

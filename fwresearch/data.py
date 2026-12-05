@@ -1,7 +1,7 @@
 """把两个框架各自的历史数据读成因子用的宽表 panel：{"open": 宽表, "high": ..., "funding": 宽表(可选)}。
 
 - source="hl"       ：hyper-trader 的 research/data/{COIN}_{bar}.csv（scripts/research_matrix.py fetch 生成）
-- source="freqtrade"：freq-trader 的 user_data/data/{exchange}/futures/{COIN}_USDT_USDT-{tf}-futures.feather
+- source="freqtrade"：Pockydetrader 的 user_data/data/{exchange}/futures/{COIN}_USDT_USDT-{tf}-futures.feather
                       （freqtrade download-data 生成；同目录下的 -funding_rate.feather 会作为资金费率读入）
 - source="csv"      ：任意目录下的 {COIN}.csv（列 time/open/high/low/close/volume，可选 funding）
 """

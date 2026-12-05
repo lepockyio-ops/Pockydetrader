@@ -2,7 +2,7 @@
 
 输入是逐笔交易的 R（盈亏 ÷ 初始风险）。两个框架的回测都能给出它：
   hyper-trader：s03/research/replay.py 的 trades["R"]
-  freq-trader ：research/matrix.py 保存的逐笔 R（按 stop_loss_abs 计算）
+  Pockydetrader ：research/matrix.py 保存的逐笔 R（按 stop_loss_abs 计算）
 
 检验分三组（阈值全部是“示例值”，写在 DEFAULT_GATES，使用者可以改，改了要在研究记录里写明）：
   1. 这条策略有没有优势：      Bootstrap 期望 R 置信区间、符号翻转检验
@@ -545,7 +545,7 @@ def final_verdict(base: pd.DataFrame, stresses: dict[str, dict | None], required
                   data_start=None, data_end=None, gates: dict | None = None,
                   candidate_risk_unknown: dict | None = None) -> dict[str, Any]:
     """上线判定（v2.7 起）：组合回测的逐笔记录 + 策略声明的全部必需压力方案 + 过拟合概率（v2.8）。
-    required 由策略声明（freq-trader：FrameworkStrategy.research_stress；hyper-trader：插件的 research_stress），
+    required 由策略声明（Pockydetrader：FrameworkStrategy.research_stress；hyper-trader：插件的 research_stress），
     在 plan / portfolio 时写进清单；缺任一方案、方案失败 → 证据不足；零交易 → 不通过。
     pbo 来自研究矩阵里的非压力方案（evaluate_trials）；算不出来 → 证据不足（v2.7 不检查 PBO，外部审查 v2.7 P1-2）。"""
     g = {**DEFAULT_GATES, **(gates or {})}

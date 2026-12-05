@@ -1,4 +1,4 @@
-# 交给 OpenClaw 直接执行：落地指南（freq-trader 模板版 v2.2 · 策略留空）
+# 交给 OpenClaw 直接执行：落地指南（Pockydetrader 模板版 v2.2 · 策略留空）
 
 这个仓库是一套可直接部署、由 OpenClaw agent 操作的库。原则：**agent 通过一个命令 `s03ft` 操作一切；交易决策只由 freqtrade 里你接入的策略完成；上线、恢复、改参数只由你操作。**
 
@@ -28,7 +28,7 @@
 
 ```bash
 # 在服务器上（Ubuntu / Debian，已按官方方式装好 OpenClaw，用户名 openclaw）
-git clone https://github.com/lepockyio-ops/freq-trader-template.git freq-trader && cd freq-trader
+git clone https://github.com/lepockyio-ops/Pockydetrader.git Pockydetrader && cd Pockydetrader
 sudo bash deploy/install.sh                     # 可重复运行；不会覆盖已有的密钥与配置；加 --with-vibe-trading 同时装研究前端（可选）
 sudo nano /etc/s03/ft-trader.env                # 填 Binance API Key（不开提现、限制 IP）
 sudo nano /etc/s03/events.env                   # 填 BLS 要求的联系邮箱

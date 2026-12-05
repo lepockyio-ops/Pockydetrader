@@ -1,4 +1,4 @@
-"""freq-trader 框架基类：把“风控与执行”固定下来，策略只写信号。
+"""Pockydetrader 框架基类：把“风控与执行”固定下来，策略只写信号。
 
 继承 FrameworkStrategy 的策略只需要：
   1. 设置 timeframe、startup_candle_count；
@@ -21,7 +21,7 @@
   - 仓位：单笔风险 = 权益 × risk_per_trade（含往返成本与资金费预留）；名义价值 ≤ 1 倍权益；
     v2.23：risk_per_trade 与 max_open_risk 没有默认值，必须在配置 fw_limits 设定；corr_threshold、max_hold_days 默认关闭；
   - 杠杆：强平距离 ≥ liq_to_stop_multiple × 止损距离，且 ≤ max_position_leverage 与交易所上限；
-  - 入场前检查：事件窗口、事件日历有效性（来源状态、时间格式、新鲜度、覆盖区间）、新闻守卫、
+  - 入场前检查：新闻守卫（v2.25 含宏观发布窗口）、可选的官方日历守卫（事件窗口与日历有效性，默认关闭）、
     总在险风险 ≤ max_open_risk、与已持仓相关性 ≤ corr_threshold。检查本身出错一律拒绝入场；
   - 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却）；
   - 资产类别（v2.14，fw_assets.py）：配置 fw_asset_classes 把交易对归到某个类别（例如 us_equity），按交易日历限制开仓时段、
@@ -72,6 +72,9 @@ FW_DEFAULTS = {
     "stop_max_pct": 3.0,
     "stop_min_mode": "skip",                        # skip / floor；研究方案 stop_floor 通过 S03_RESEARCH_OVERRIDES 切换（只在回测里）
     "max_hold_days": None,
+    # 官方事件日历守卫（v2.25 起可选、默认关闭）：宏观事件守卫并入新闻（fw_news.macro_guard：快讯确认了发布时间才拦）。
+    # 打开（S03_EVENT_CALENDAR_GUARD=1 或 framework_params）后恢复 v2.24 以前的行为：日历时间前后不开仓，日历不可用时拒绝入场。
+    "event_calendar_guard": os.environ.get("S03_EVENT_CALENDAR_GUARD", "0") == "1",
     "event_times_utc": [],
     "event_before_min": 120,
     "event_after_min": 60,
@@ -599,6 +602,8 @@ class FrameworkStrategy(IStrategy):
         未配置或找不到事件文件、文件损坏或时间格式非法、超过 event_file_max_age_days 未更新、
         所有来源失败或某个失败来源没有沿用到事件（count = 0）、事件覆盖区间已经不包含现在。
         有来源失败但沿用了上一版事件时放行（日志告警）。回测（required=False）只用文件里的时间，不因文件问题拒绝。"""
+        if not self.fw.get("event_calendar_guard"):
+            return True, "官方日历守卫关闭（v2.25：宏观事件由新闻守卫处理）", []
         now_ts = _utc(now) if now is not None else pd.Timestamp.now(tz="UTC")
         times = [_utc(t) for t in self.fw["event_times_utc"]]
         f, req = self.fw["event_file"], self.fw["event_file_required"]
@@ -782,7 +787,7 @@ class FrameworkStrategy(IStrategy):
         if not (self.fw.get("news_file") or self.fw.get("news_events_file") or self.fw.get("news_history_file")):
             return None
         now_utc = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
-        return N.guard(self.news_events(now_utc), N.coin_of(pair), self._news_venue(), is_short, now_utc)
+        return N.guard(self.news_events(now_utc), N.coin_of(pair), self._news_venue(), is_short, now_utc, self.news_settings())
 
     def _add_news_columns(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         """策略声明 uses_news 时，给数据框加新闻列（fw_news.COLUMNS）。出错时加空列并记日志（不影响非新闻信号）。"""

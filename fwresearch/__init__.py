@@ -1,6 +1,6 @@
 """fwresearch：框架的研究前端（找想法、筛因子、统计检验）。
 
-与具体策略、具体交易所无关，hyper-trader 与 freq-trader 两个模板共用同一份代码。
+与具体策略、具体交易所无关，hyper-trader 与 Pockydetrader 两个模板共用同一份代码。
 只依赖 numpy / pandas / 标准库；不联网、不读密钥、不下单。
 
   python -m fwresearch factors ...     筛因子：内置因子库（可选接 Vibe-Trading 全量因子库）算 IC / IR，分 alive / reversed / dead

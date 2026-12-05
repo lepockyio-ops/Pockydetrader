@@ -13,7 +13,9 @@ Binance Demo Trading（USDⓈ-M）、Hyperliquid testnet、Bitget Demo Trading�
   /etc/s03/testnet-<交易所>.env（服务器）或 ~/.config/s03/testnet-<交易所>.env（本机），模板见 deploy/testnet-*.env.example。
 
   s03ft testnet check --exchange hyperliquid [--online]   # 配置、凭据文件（只报变量名，不显示值）、实际接口地址
-  s03ft testnet run   --exchange hyperliquid [--strategy MyStrategy]
+  s03ft testnet run   --exchange hyperliquid [--strategy MyStrategy] [--dynamic]
+  s03ft testnet pairs --exchange hyperliquid [--max 60]       # v2.26：交易对体检，生成固定白名单（不需要凭据）
+  s03ft testnet reconcile --exchange hyperliquid             # v2.26：只读对账（交易所持仓 / 挂单 ↔ freqtrade 数据库）
 
 框架另有运行时守卫（user_data/strategies/fw_venue.py）：配置标了 fw_testnet_only 时，freqtrade 实际使用的接口地址只要有一个
 不是测试环境（或 Hyperliquid 没按测试网签名、或启用了 WebSocket），机器人就拒绝启动、拒绝入场。
@@ -160,7 +162,70 @@ def _extra(a) -> list[str]:
     return out
 
 
+def ft_exchange(cf: Path, extra: list[str], creds: dict | None = None):
+    """用 freqtrade 自己建交易所对象（与 online_check 相同）。creds 为空时以 dry_run 建对象（只读公开行情）；
+    给了凭据时 dry_run = false，只用来读持仓与挂单。返回 (freqtrade 配置, freqtrade Exchange)。"""
+    from freqtrade.configuration import Configuration
+    from freqtrade.enums import RunMode
+    from freqtrade.resolvers import ExchangeResolver
+
+    old = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("FREQTRADE__")}
+    os.environ.update(creds or {})
+    try:
+        cfg = Configuration.from_files([str(cf), *extra])
+    finally:
+        for k in (creds or {}):
+            os.environ.pop(k, None)
+        os.environ.update(old)
+    cfg["runmode"] = RunMode.UTIL_EXCHANGE
+    cfg["dry_run"] = not creds
+    return cfg, ExchangeResolver.load_exchange(cfg, validate=False, load_leverage_tiers=False)
+
+
+def cmd_pairs(a, home: Path, emit) -> int:
+    from s03ft import testnet_ops as T
+
+    cfg, ex = ft_exchange(config_path(home, a.exchange), _extra(a))
+    res = T.build_pairs(ex._api, cfg["stake_currency"], cfg["exchange"].get("pair_blacklist") or [], a.max,
+                        a.max_stale_h, log=lambda m: print(m, file=sys.stderr))
+    f = T.pairs_file(home, a.exchange)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"exchange": a.exchange, **res}, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    T.static_overlay(home, a.exchange, res["pairs"])
+    text = (f"{a.exchange} 测试网：可用 {len(res['pairs'])} 个交易对，排除 {len(res['excluded'])} 个 {res['counts']}\n"
+            f"已写入 {f}；testnet run 默认使用这份固定白名单（--dynamic 改回配置里的动态列表）")
+    return emit({"ok": bool(res["pairs"]), **res}, a.json, text)
+
+
+def cmd_reconcile(a, home: Path, emit) -> int:
+    from s03ft import testnet_ops as T
+
+    cf = config_path(home, a.exchange)
+    envf = Path(a.env_file) if a.env_file else default_env_file(a.exchange)
+    creds, probs = read_env_file(envf, a.exchange)
+    if probs:
+        print("凭据文件不可用：" + "；".join(probs), file=sys.stderr)
+        return 2
+    cfg, ex = ft_exchange(cf, _extra(a), creds)
+    db = a.db or str(cfg.get("db_url") or "").replace("sqlite:///", "")
+    if not db or not (home / db if not Path(db).is_absolute() else Path(db)).exists():
+        print(f"找不到 freqtrade 数据库：{db}（用 --db 指定）", file=sys.stderr)
+        return 2
+    dbp = home / db if not Path(db).is_absolute() else Path(db)
+    positions, orders, notes = T.fetch_exchange(ex._api)
+    res = T.reconcile(T.db_state(dbp), positions, orders, bool((cfg.get("order_types") or {}).get("stoploss_on_exchange")))
+    res["notes"] = notes
+    lines = [f"交易所持仓 {res['positions']}、挂单 {res['open_orders']}；数据库未平交易 {res['db_open_trades']}、未完成订单 {res['db_open_orders']}"]
+    lines += [f"✗ [{i['kind']}] {i['pair']}：{i['detail']}" for i in res["issues"]] or ["✓ 两边一致"]
+    lines += [f"注：{n}" for n in notes]
+    return emit(res, a.json, "\n".join(lines) + "\n（只读：没有撤单、下单或修改数据库）")
+
+
 def cmd_testnet(a, home: Path, emit) -> int:
+    if a.sub == "pairs":
+        return cmd_pairs(a, home, emit)
+    if a.sub == "reconcile":
+        return cmd_reconcile(a, home, emit)
     cf = config_path(home, a.exchange)
     envf = Path(a.env_file) if a.env_file else default_env_file(a.exchange)
     checks = []
@@ -189,6 +254,17 @@ def cmd_testnet(a, home: Path, emit) -> int:
     cmd = ["freqtrade", "trade", "-c", str(cf)]
     for c in _extra(a):
         cmd += ["-c", c]
+    from s03ft import testnet_ops as T
+
+    pf = T.pairs_file(home, a.exchange)
+    if not a.dynamic and pf.exists():                   # v2.26：默认用体检过的固定白名单
+        info = json.loads(pf.read_text("utf-8"))
+        cmd += ["-c", str(T.static_overlay(home, a.exchange, info["pairs"]))]
+        print(f"使用固定白名单 {len(info['pairs'])} 个（{pf.name}，生成于 {info.get('generated_at')}；超过一天建议重新运行 testnet pairs）",
+              file=sys.stderr)
+    elif not a.dynamic:
+        print(f"没有体检过的白名单（{pf}）：使用配置里的动态列表，测试网会混入大量停滞市场；建议先运行 s03ft testnet pairs",
+              file=sys.stderr)
     if a.strategy:
         cmd += ["--strategy", a.strategy]
     if a.strategy_path:
@@ -199,7 +275,7 @@ def cmd_testnet(a, home: Path, emit) -> int:
 
 def add_parser(sub, fn) -> None:
     p = sub.add_parser("testnet", help="交易所官方模拟盘：Binance / Bybit / Bitget / OKX Demo Trading、Gate TestNet、Hyperliquid testnet（虚拟资金、真实下单路径）")
-    p.add_argument("sub", choices=["check", "run"])
+    p.add_argument("sub", choices=["check", "run", "pairs", "reconcile"])
     p.add_argument("--exchange", choices=EXCHANGES, required=True)
     p.add_argument("--env-file", help="凭据文件（默认 /etc/s03/testnet-<交易所>.env，没有则 ~/.config/s03/testnet-<交易所>.env）")
     p.add_argument("--online", action="store_true", help="check 时用 freqtrade 建交易所对象核对实际接口地址与交易对（不带凭据）")
@@ -207,4 +283,8 @@ def add_parser(sub, fn) -> None:
     p.add_argument("--strategy-path")
     p.add_argument("-c", "--config", action="append", help="附加配置（例如本机代理证书），可重复")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--dynamic", action="store_true", help="run：不用体检过的固定白名单，改用配置里的动态列表")
+    p.add_argument("--max", type=int, default=None, help="pairs：最多保留多少个（按 24 小时成交额排序）")
+    p.add_argument("--max-stale-h", type=float, default=2.0, help="pairs：最新 1 小时 K 线最多是多少小时前（示例值）")
+    p.add_argument("--db", help="reconcile：freqtrade 数据库路径（默认取配置的 db_url）")
     p.set_defaults(fn=fn)

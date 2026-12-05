@@ -60,7 +60,7 @@ class FakeTrade:
 def strat(params=None, open_trades=(), signal_rows=None, closed_trades=(), config=None):
     s = S.__new__(S)
     s.config = dict(config or {})
-    s.framework_params = {"event_file_required": False, **(params or {})}
+    s.framework_params = {"event_file_required": False, "event_calendar_guard": True, **(params or {})}   # v2.25：日历守卫默认关闭，这里测它本身
     df = pd.DataFrame(signal_rows or [])
     s.dp = SimpleNamespace(get_analyzed_dataframe=lambda p, tf: (df, None), get_pair_dataframe=lambda p, tf: pd.DataFrame(),
                            runmode=SimpleNamespace(value="dry_run"))

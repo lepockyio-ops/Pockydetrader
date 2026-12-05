@@ -1,4 +1,4 @@
-# freq-trader 框架说明（Binance USDⓈ-M 永续 · freqtrade · 策略留空）
+# Pockydetrader 框架说明（Binance USDⓈ-M 永续 · freqtrade · 策略留空）
 
 ## 框架与策略的分工
 
@@ -9,7 +9,7 @@
 | 仓位：单笔风险（含成本与资金费预留）、名义价值 ≤ 1 倍权益 | `populate_indicators()`：指标 |
 | 杠杆：强平距离 ≥ 3 倍止损距离，且不超过上限与交易所上限 | `populate_entry_trend()`：`enter_long` 或 `enter_short`、`fw_stop`（绝对止损价）、可选 `fw_entry_cap`、`fw_entry_price`（v2.19，挂单价）、`fw_entry_mode`（v2.20，这一笔的下单方式） |
 | 交易方向：按配置 `fw_trade_direction` / `fw_pair_directions` 清掉不允许方向的信号，下单前再查一次 | |
-| 入场前检查：事件窗口、事件日历有效性、新闻守卫、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
+| 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、可选的官方日历守卫、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |
 | 监控告警、官方事件日历、复盘指标、研究矩阵、`s03ft` 命令、OpenClaw 运维、一键部署 | 可选 `framework_params`：覆盖框架默认值 |
 
@@ -62,6 +62,11 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
 - **自动归类（v2.18，`fw_assets.auto_class`）**：类别打开 `auto_tradfi` 时，`asset_class(pair)` 先看 `pairs` 的显式声明，再用 `dp.market(pair)`
   判断交易所是否标为 TradFi，且代码（含去掉 HIP-3 前缀后的代码）不在 `DEFAULT_TRADFI_EXCLUDE`（`exclude_defaults`）和 `exclude`（正则）里，满足就归到这个类别。
   只能有一个类别打开它。被排除的 TradFi 合约不属于任何类别，入场检查照旧拒绝（fail-closed）。
+- **宏观事件守卫并入新闻（v2.25）**：`fwresearch/news_events.macro_events_for_item` 逐句识别美国宏观数据 / 美联储关键词，
+  预告（`SCHEDULE` + 时间表达，北京时间或 ET / UTC）生成 `scheduled_utc`，确认（`RELEASED`）按快讯时间；事件 `target = "*:<类别>"`、
+  `category = "macro"`、`bias = "neutral"`。BlockBeats / Odaily 写进 `news_blocks.json`（`build_blocks`），EQN 写进 `news_events.json`。
+  `fw_news.guard` 先查 `in_macro_window`（收到之前不算知道），命中拦全部方向。官方日历 `_calendar` 在 `event_calendar_guard = False`
+  （默认）时直接放行、不返回时间。
 - **弹性风险（v2.24，`fw_ops.scale_settings / realized_drawdown_pct / scale_factor`）**：设置合并顺序为框架默认（关闭）< 策略 `risk_scaling`
   < 配置 `fw_risk_scaling`。`risk_scale(now)` 用已平仓交易（数据库，重启不丢；可按 `lookback_days` 只看近期）算已实现回撤，按 `tiers`
   得到系数；`custom_stake_amount` 的单笔风险与 `_confirm_entry` 的总在险上限都乘这个系数。不含持仓浮亏（浮亏由止损与总在险约束）。

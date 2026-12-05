@@ -228,7 +228,7 @@ def load_portfolio_results(root: str, current_fp: str | None) -> tuple[dict, dic
     rootp = Path(root)
     man_p = rootp / "manifest.json"
     if not man_p.exists():
-        raise SystemExit(f"找不到 {man_p}：先运行组合回测（freq-trader：s03ft research portfolio --all；"
+        raise SystemExit(f"找不到 {man_p}：先运行组合回测（Pockydetrader：s03ft research portfolio --all；"
                          "hyper-trader：scripts/research_matrix.py portfolio --all）")
     manifest = json.loads(man_p.read_text("utf-8"))
     if not manifest.get("experiment_id") or not manifest.get("timerange"):

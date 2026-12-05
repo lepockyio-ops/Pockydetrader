@@ -1,4 +1,6 @@
-# freq-trader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · 模板版 v2.24 · 默认策略 MartinLukPullback）
+# Pockydetrader：freqtrade 自动交易框架（Binance USDⓈ-M 永续 · v2.26 · 默认策略 MartinLukPullback）
+
+仓库：https://github.com/lepockyio-ops/Pockydetrader（v2.26 起由 freq-trader 改名；Python 包名 `s03ft`、`fwresearch` 不变）。
 
 这是一个基于 [freqtrade](https://www.freqtrade.io/) 2026.10、**不含交易策略的框架**，交易规则由你写成一个继承 `FrameworkStrategy` 的策略接入。框架已经提供：
 
@@ -64,7 +66,7 @@
 ## 3. 10 分钟本地试跑（不需要任何密钥）
 
 ```bash
-git clone <你的仓库地址> freq-trader && cd freq-trader
+git clone https://github.com/lepockyio-ops/Pockydetrader.git && cd Pockydetrader
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[trade,test]"                     # 安装 freqtrade 2026.10 和统一命令 s03ft
 pytest -q                                          # 约 350 个测试；没有本地行情数据时，少数回测测试会跳过
@@ -249,8 +251,20 @@ s03ft sim dryrun --exchange hyperliquid --strategy MyStrategy       # 前台运�
 3. 检查并运行：
    ```bash
    s03ft testnet check --exchange hyperliquid --online      # 配置、凭据文件（只报变量名）、freqtrade 实际使用的接口地址、交易对
-   s03ft testnet run   --exchange hyperliquid --strategy MyStrategy   # 前台运行（Ctrl+C 停止）
+   s03ft testnet pairs --exchange hyperliquid               # v2.26：交易对体检，生成固定白名单（不需要凭据；建议每天一次）
+   s03ft testnet run   --exchange hyperliquid --strategy MyStrategy   # 前台运行（Ctrl+C 停止）；默认用体检过的白名单
+   s03ft testnet reconcile --exchange hyperliquid           # v2.26：只读对账；停机后、恢复运行前各跑一次
    ```
+
+**测试网的交易对体检（v2.26）**：测试网的成交量和行情与主网不同，按测试网成交量选出的动态列表会混进大量停滞市场。
+2026-12-05 实测 Hyperliquid testnet（经数据验证）：231 个永续市场里，56 个标为不可交易，59 个行情停滞（最新 1 小时 K 线超过 2 小时或 24 小时没有成交），
+19 个没有任何 K 线，可用的只有 97 个。freqtrade 对停滞交易对每轮循环记一次“Outdated history”警告，对不可交易的交易对每次刷新列表都记一次过滤日志，
+这就是测试网运行日志里几十万条过期 K 线警告的来源。`testnet pairs` 只保留“可交易 + 计价币一致 + 不在黑名单 + 最近有新鲜 K 线且有成交”的交易对，
+写到 `user_data/pairs/testnet-<交易所>.json`，`testnet run` 默认使用它（`--dynamic` 改回动态列表）。行情会变，建议每天重跑一次。
+
+**对账（v2.26）**：`testnet reconcile` 只读对比交易所测试环境的持仓、挂单（含条件单）和 freqtrade 数据库里的未平交易、未完成订单，
+列出交易所有而数据库没有的持仓或残单、数据库有而交易所没有的交易或订单、数量不一致、有持仓却没有交易所端止损单。
+它不撤单、不下单、不改数据库，凭据只从 env 文件读、不打印。发现差异时由你在交易所页面或 FreqUI 处理。
 
 安全设计：
 - 配置里不写凭据。凭据文件只接受这个交易所需要的变量（两个；OKX、Bitget 三个，含 Passphrase），权限不是 600 就拒绝；运行时清掉外部的 `FREQTRADE__*` 环境变量，避免它们改掉交易所或接口地址。
@@ -449,6 +463,33 @@ v2.21 及以前新闻只用来拦截新开仓；v2.22 起新闻也是交给策�
 - 小币合约流动性差、点差大、可能临时下架或被交易所限制只减仓；
 - 做空遇到资金费率飙升或轧空；
 - 被盗后资金追回、项目方回购等消息会让价格快速反弹。
+
+### 宏观事件守卫并入新闻（v2.25）
+
+以前宏观事件（CPI、非农、议息等）按官方日历拦截，日历文件缺失或过期时**拒绝一切新开仓**。v2.25 起改为：**快讯确认了才拦截，且不是必要条件**。
+
+| 项 | 现在 |
+|---|---|
+| 触发 | Odaily / BlockBeats（每 5 分钟）和 EQN（实时）的快讯里出现美国宏观数据或美联储事件，并且：①预告里写了发布时间（“将于北京时间今晚 21:30 公布 CPI”“今晚关注：21:30 美国 CPI；次日凌晨 3:00 FOMC 利率决议”“US CPI will be released at 8:30 a.m. ET”），或 ②已经公布（“美国 11 月 CPI 同比上涨 2.7%，预期 2.8%”“美联储宣布维持利率不变”） |
+| 类别 | CPI、PPI、非农 / 失业率、FOMC / 利率决议、PCE、GDP、鲍威尔讲话（只认美国数据与美联储） |
+| 拦截 | 发布时间前 120 分钟到后 60 分钟，所有币、两个方向都不开新仓（`fw_news.macro_before_min` / `macro_after_min`，示例值）；“已公布”的快讯按快讯时间算，即公布后 60 分钟内不开仓。先预告、后公布的同一事件合并为一个 |
+| 不拦的情况 | 没有相关快讯、预告里解析不出时间、新闻文件过期时都不拦（宁可漏，不乱拦），不会因此卡住交易 |
+| 关闭 | `"fw_news": {"macro_guard": false}` |
+| 给策略的数据 | `uses_news` 策略多一列 `news_macro`（1 = 在宏观发布窗口内） |
+| 官方日历 | 改为可选，默认关闭。要恢复旧行为（日历时间前后不开仓、日历不可用时拒绝入场），设环境变量 `S03_EVENT_CALENDAR_GUARD=1` |
+| 回测 | 用新闻事件历史（`S03_NEWS_EVENTS_HISTORY`）里的宏观事件；没有历史时，回测里没有这个守卫（结果附提示，不算数据缺口） |
+
+美股永续等资产类别的个股事件（财报等，`fw_asset_classes.*.events_file`）不变，仍按类别配置处理。
+
+实测（Odaily 2026-11-29 至 12-05 的 1500 条快讯，经数据验证，仅此样本）：
+- 只识别出 1 个事件：12-04 13:30 UTC 美国 11 月非农（“失业率录得 6.4%，前值 6.70%，预期 6.60%”），拦截 13:30–14:30；
+- 同一周约 60 条讨论美联储、加息概率、非农评论的快讯都没有触发（概率、预测、“公布前”、几小时后的回顾报道都已排除）；
+- 这一周 Odaily 没有带具体时间的预告，所以非农**公布前**没有拦截。旧的官方日历会在 11:30–13:30 拦截。这是“快讯确认后才拦”的代价。
+
+规则限制（模型推断）：
+- 关键词规则会漏掉写法特殊的预告；
+- 时间表达只认北京时间和美东 / UTC 钟点，没写日期时取最近的下一次；
+- 需要公布前也拦截时，可以同时开启官方日历（`S03_EVENT_CALENDAR_GUARD=1`）。
 
 ### 新闻周期采集：Odaily + BlockBeats（v2.5）
 

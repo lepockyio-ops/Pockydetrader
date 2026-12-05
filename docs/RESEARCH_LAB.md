@@ -1,6 +1,6 @@
 # 研究前端：找想法、筛因子、统计检验（v2.12）
 
-本框架的研究前端由 `fwresearch/` 提供，hyper-trader 与 freq-trader 两个模板共用同一份代码。
+本框架的研究前端由 `fwresearch/` 提供，hyper-trader 与 Pockydetrader 两个模板共用同一份代码。
 它借用了 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（MIT）的三项强项，但**交易逻辑、回测口径和上线门槛仍然由本框架负责**：
 
 | 环节 | 用什么 | 由谁执行 |
@@ -282,7 +282,7 @@ v2.4 规则（`fwresearch/blockbeats.py` 的 `classify`，v2.5 已改为只看�
 
 ## 上线判定与研究流程（v2.7–v2.12，来自 v2.6–v2.11 的外部审查）
 
-**上线判定只有一个入口**（freq-trader：`s03ft research verdict --idea <id>`；hyper-trader：`python3 scripts/research_matrix.py verdict --idea <id>`），
+**上线判定只有一个入口**（Pockydetrader：`s03ft research verdict --idea <id>`；hyper-trader：`python3 scripts/research_matrix.py verdict --idea <id>`），
 只用组合回测的逐笔记录，并要求：
 
 1. **样本外段事先登记**：`lab idea holdout --id <id> --start <日期>`，只能在想法进入 backtesting 之前登记一次，之后不能改。
@@ -294,7 +294,7 @@ v2.4 规则（`fwresearch/blockbeats.py` 的 `classify`，v2.5 已改为只看�
 2. **样本外按入场时间归属**：切分日之后入场的交易才算样本外；之前入场、之后平仓的跨边界持仓两边都不算，单独报告笔数。
    v2.8：起点必须严格落在组合回测的时间段之内；样本外段占时间段的比例在 20%–50% 之间（示例值，见 `docs/STRATEGY_TEMPLATE.md` G2）。
    v2.7 起点早于数据开始时比例会大于 1，照样通过。
-3. **必需压力方案随策略声明**：freq-trader 的策略类属性 `research_stress`（默认 `cost2x`、`delay1`、`stopslip`，`research_stop_slip` 默认 0.2%）；
+3. **必需压力方案随策略声明**：Pockydetrader 的策略类属性 `research_stress`（默认 `cost2x`、`delay1`、`stopslip`，`research_stop_slip` 默认 0.2%）；
    v2.9：框架最低要求 `cost2x`、`stopslip`，策略不能去掉；去掉 `delay1` 要在 `research_stress_waivers` 里写理由（写进清单与判定报告）。
    hyper-trader 的插件属性 `research_stress`（默认 `cost2x`、`funding2x`）。`plan` 与 `portfolio --all` 把它写进清单。
    每个方案四种状态：没有运行、运行失败 → 证据不足；基准有交易而压力方案零交易 → 不通过；否则期望 R > 0 为通过（示例门槛）。
@@ -351,18 +351,18 @@ v2.8：运行开始时 latest 先写成 `running`；运行失败、或中途任�
 
 **研究方案必须真的不同（v2.8）**：方案参数通过 `S03_RESEARCH_OVERRIDES` 传给框架，优先于策略的 `framework_params`（只在回测里生效）。
 每次运行记录实际生效的参数（`effective_params`）；方案与 base 的实际参数相同时（例如策略本身就用 floor，再跑 `stop_floor`），这个方案记为失败、不运行。
-版本指纹包含：代码、解析后的最终配置（freq-trader 用 `freqtrade show-config`，含附加配置与 `FREQTRADE__…` 环境变量，密钥显示为 REDACTED；
+版本指纹包含：代码、解析后的最终配置（Pockydetrader 用 `freqtrade show-config`，含附加配置与 `FREQTRADE__…` 环境变量，密钥显示为 REDACTED；
 hyper-trader 用解析后的策略 / 成本 / 风控设置）、依赖版本、历史事件文件、数据文件的**内容**校验和。
 `verify` 要求两次都成功且都有哈希；订单哈希包含 freqtrade 导出的全部订单字段（回测导出本身不含挂单状态）。
 
 **回放的事件窗口（hyper-trader）**：回放现在读取历史事件文件，事件前后不新开仓、撤掉已挂入场单，与实盘一致。
 
-**对比方案 `fill_exit`、`fill_keep`（freq-trader）**：成交价更优、止损太近时“立即离场”或“保留原结构止损”，与 base（放宽到下限）做组合回测对比；它们是不同的方案（计入尝试次数），不是压力方案。
+**对比方案 `fill_exit`、`fill_keep`（Pockydetrader）**：成交价更优、止损太近时“立即离场”或“保留原结构止损”，与 base（放宽到下限）做组合回测对比；它们是不同的方案（计入尝试次数），不是压力方案。
 
-**止损滑点压力 `stopslip`（freq-trader）**：对止损离场的交易，事后再扣“额外滑点 × 入场名义价值”，按初始风险折成 R。
+**止损滑点压力 `stopslip`（Pockydetrader）**：对止损离场的交易，事后再扣“额外滑点 × 入场名义价值”，按初始风险折成 R。
 这是近似：不改变触发时点，部分止盈后的剩余仓位按全部名义价值扣（偏保守）。
 
-**仍未解决（结论里要写明）**：真正的滚动“训练 → 冻结 → 测试”未自动化；尝试次数仍靠登记与矩阵方案数（矩阵之外试过的参数不会自动计入）；资金费翻倍（freq-trader）、
+**仍未解决（结论里要写明）**：真正的滚动“训练 → 冻结 → 测试”未自动化；尝试次数仍靠登记与矩阵方案数（矩阵之外试过的参数不会自动计入）；资金费翻倍（Pockydetrader）、
 跳空与排队未实现；hyper-trader 的组合回测是交易层近似；回测不应用新闻守卫。
 
 ## 研究流程的修正（v2.6，来自外部审查）
@@ -382,23 +382,23 @@ hyper-trader 用解析后的策略 / 成本 / 风控设置）、依赖版本、�
 符号翻转检验假设零假设下 R 关于 0 对称；止损截断在 −1R、盈利长尾时只作参考，以 Bootstrap 为主。
 
 **可复核性**：`plan` 写入任务清单 `research/jobs.json` 和版本指纹（代码、配置、数据文件清单等的哈希）；`run` 先删旧结果再跑；
-`aggregate` 与 `lab matrix` 只用清单里、成功、指纹一致的任务（被排除的会列出来）。freq-trader 的回测一律 `--cache none`
+`aggregate` 与 `lab matrix` 只用清单里、成功、指纹一致的任务（被排除的会列出来）。Pockydetrader 的回测一律 `--cache none`
 （freqtrade 的缓存不包含框架基类和外部文件）；复核哈希包含净盈亏、费用、资金费、止损和全部订单。`base` 方案固定 `stop_min_mode = skip`。
 
 **组合回测是主证据**：研究矩阵（单币 × 单年）只作诊断——测不到组合约束、年末强制平仓、合并的逐笔记录不是一个账户的路径。
 
 | 模板 | 命令 | 做法 |
 |---|---|---|
-| freq-trader | `s03ft research portfolio --variant base --timerange 20220101-` | freqtrade 原生的多交易对、连续时间、共享余额回测（含框架全部入场检查） |
+| Pockydetrader | `s03ft research portfolio --variant base --timerange 20220101-` | freqtrade 原生的多交易对、连续时间、共享余额回测（含框架全部入场检查） |
 | hyper-trader | `python3 scripts/research_matrix.py portfolio --since 2022-01-01` | 每个币连续时间回放，再按同时持仓数、总风险取舍、共享权益复利（`fwresearch/portfolio.py`，交易层近似：被挡掉之后的信号不重算、不查相关性） |
 
 组合回测的逐笔 CSV 在 `research/results/portfolio/<方案>.csv`，可交给 `lab stats --trades … --holdout-start …`。
 权益曲线按已平仓交易计算，不含持仓浮亏。
 
-**压力方案（每个只改一个因素）**：freq-trader 有 `cost2x`（每边 0.19%）、`delay1`（入场推迟一根 K 线，只在回测生效）；
+**压力方案（每个只改一个因素）**：Pockydetrader 有 `cost2x`（每边 0.19%）、`delay1`（入场推迟一根 K 线，只在回测生效）；
 hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑点）、`funding2x`。`lab matrix --stress auto` 用清单里跑过的压力方案，`cost2x` 必须有。
-**仍未实现（结论里要写明）**：freq-trader 的止损额外滑点与跳空、资金费 × 2、未成交与排队；hyper-trader 回放不应用事件窗口与新闻守卫。
-freq-trader 回测要用历史事件：`s03ft events build --out research/events_history.json --history`，研究矩阵会自动读取。
+**仍未实现（结论里要写明）**：Pockydetrader 的止损额外滑点与跳空、资金费 × 2、未成交与排队；hyper-trader 回放不应用事件窗口与新闻守卫。
+Pockydetrader 回测要用历史事件：`s03ft events build --out research/events_history.json --history`，研究矩阵会自动读取。
 
 ## 命令一览
 

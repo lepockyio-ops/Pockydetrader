@@ -7,7 +7,7 @@
 这是近似（模型推断，结论里要写明）：
 - 单币回放的信号不变，只按组合约束取舍；被挡掉的交易之后，那个币本来可能出现的其他信号不会重算；
 - 不检查相关性（需要逐日收益，这里没有）；权益按已平仓交易计算，不含持仓浮亏；
-- freq-trader 不需要它：freqtrade 自带多交易对、共享余额的组合回测（research/matrix.py portfolio）。
+- Pockydetrader 不需要它：freqtrade 自带多交易对、共享余额的组合回测（research/matrix.py portfolio）。
 """
 from __future__ import annotations
 

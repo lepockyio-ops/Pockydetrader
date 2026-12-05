@@ -320,12 +320,15 @@ def cmd_doctor(a) -> int:
         add("/etc/s03 下的密钥文件对当前用户不可读", not os.access("/etc/s03/ft-trader.env", os.R_OK),
             "可读则说明权限配置错误" if os.access("/etc/s03/ft-trader.env", os.R_OK) else "")
         add("代理 token 可读", os.access(GATE_TOKEN_FILE, os.R_OK), GATE_TOKEN_FILE)
-        for k, u in {**UNITS, **{"events-timer": "s03-events.timer", "heartbeat-timer": "s03-heartbeat.timer"}}.items():
+        cal = os.environ.get("S03_EVENT_CALENDAR_GUARD") == "1"    # v2.25：官方日历守卫可选（默认关闭，宏观事件由新闻守卫处理）
+        extra = {"events-timer": "s03-events.timer"} if cal else {}
+        for k, u in {**UNITS, **extra, **{"heartbeat-timer": "s03-heartbeat.timer"}}.items():
             st = unit_state(u)
             add(f"{u} 运行中", st == "active" or st.startswith("unknown"), st)
-        ev = events_info()
-        add("事件文件新鲜（≤ 72 小时）且各来源正常", ev.get("ok"), json.dumps(ev.get("sources") or ev.get("error"),
-                                                                   ensure_ascii=False)[:300])
+        if cal:
+            ev = events_info()
+            add("事件文件新鲜（≤ 72 小时）且各来源正常", ev.get("ok"), json.dumps(ev.get("sources") or ev.get("error"),
+                                                                       ensure_ascii=False)[:300])
     ok = all(c["ok"] for c in checks)
     text = "\n".join(f"{'✓' if c['ok'] else '✗'} {c['check']}  {c['detail']}" for c in checks)
     return emit({"ok": ok, "checks": checks}, a.json, text + f"\n\n{'全部通过' if ok else '有未通过项'}")

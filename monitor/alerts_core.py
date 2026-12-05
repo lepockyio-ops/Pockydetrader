@@ -83,7 +83,7 @@ class PositionView:
     current_stop_px: float
     has_exchange_stop: bool
     since_ts: float                        # 入场成交时间（秒）
-    is_short: bool = False                 # v2.13（freq-trader）：空单的止损在入场价上方
+    is_short: bool = False                 # v2.13（Pockydetrader）：空单的止损在入场价上方
 
 
 @dataclass

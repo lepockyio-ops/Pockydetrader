@@ -75,6 +75,7 @@ sudo -u s03trader -E /opt/s03/venv/bin/freqtrade show-config -c /etc/s03/ft-conf
 #    工作区：deploy/openclaw/workspaces/<agent>/（AGENTS.md + skills/），然后 openclaw doctor
 ```
 
+v2.25 起官方事件日历不是必要条件（`S03_EVENT_CALENDAR_GUARD=0`），宏观事件由新闻守卫在快讯确认后拦截；不启用新闻采集就没有宏观守卫。
 首次启动前，在 `/etc/s03/ft-config.json` 的 `fw_limits` 填写单笔风险与总在险风险（v2.23 起没有默认值，没填 freqtrade 拒绝启动；怎么定见 README 第 4 节）。
 首次启动由你执行 `systemctl start s03-freqtrade s03-ft-gate s03-ft-monitor`，确认正常后，日常启停才交给 s03-ops。
 
