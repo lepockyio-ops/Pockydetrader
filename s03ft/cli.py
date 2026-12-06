@@ -214,9 +214,14 @@ def trade_cfg_checks(add, cf: Path, monitor_toml: Path) -> None:
     bad = {k: v for k, v in per.items() if v not in DIRECTIONS}
     add(f"{cf.name} 的交易方向有效（both / long / short）", d in DIRECTIONS and not bad,
         f"默认 {d}；按交易对：{per or '无'}" + (f"；无效：{bad}" if bad else ""))
-    extra = [k for k in per if k not in wl]
-    add(f"{cf.name} 按交易对的方向只写了白名单里的交易对", not extra, f"不在白名单：{extra}" if extra else "")
-    add(f"{cf.name} 的交易对白名单不为空", bool(wl), ", ".join(wl))
+    dynamic = any((p or {}).get("method") != "StaticPairList" for p in (cfg.get("pairlists") or [{"method": "StaticPairList"}]))
+    if dynamic:                                            # 全市场 + 流动性过滤：白名单由 freqtrade 运行时计算
+        names = [p.get("method") for p in cfg.get("pairlists") or []]
+        add(f"{cf.name} 使用动态交易对列表（全市场 + 流动性过滤）", "VolumePairList" in names, " → ".join(map(str, names)))
+    else:
+        extra = [k for k in per if k not in wl]
+        add(f"{cf.name} 按交易对的方向只写了白名单里的交易对", not extra, f"不在白名单：{extra}" if extra else "")
+        add(f"{cf.name} 的交易对白名单不为空", bool(wl), ", ".join(wl))
     asset_class_checks(add, cf, cfg, wl)
     entry_checks(add, cf, cfg, HOME)
     try:
@@ -224,6 +229,10 @@ def trade_cfg_checks(add, cf: Path, monitor_toml: Path) -> None:
 
         mp = list(tomllib.loads(monitor_toml.read_text("utf-8")).get("pairs") or [])
     except (OSError, ValueError, ImportError):
+        return
+    if dynamic:
+        add(f"监控的重点交易对已设置（{monitor_toml.name}）", bool(mp),
+            f"{len(mp)} 个；行情类告警只覆盖这些交易对，止损缺失、部分成交、机器人状态按 freqtrade 全部持仓检查")
         return
     add(f"监控的交易对与 {cf.name} 白名单一致（{monitor_toml.name}）", sorted(mp) == sorted(wl),
         "" if sorted(mp) == sorted(wl) else f"只在白名单：{sorted(set(wl) - set(mp))}；只在监控：{sorted(set(mp) - set(wl))}")
@@ -278,9 +287,9 @@ def cmd_doctor(a) -> int:
     try:
         import freqtrade  # noqa: F401
         from freqtrade import __version__ as ftv
-        add("freqtrade 已安装且为 2026.10", ftv == "2026.10", ftv)
+        add("freqtrade 已安装且为 2026.11", ftv == "2026.11", ftv)
     except ImportError:
-        add("freqtrade 已安装且为 2026.10", a.research, "未安装（运维与告警 agent 不需要）")
+        add("freqtrade 已安装且为 2026.11", a.research, "未安装（运维与告警 agent 不需要）")
     info = strategy_info(research=a.research)
     add("策略文件存在", info["file"] is not None, info.get("file") or f"找不到策略 {info['name']}")
     add("已配置自己的策略（不是空白模板）", info["file"] is not None and not info["is_template"],
@@ -448,6 +457,22 @@ def cmd_sim(a) -> int:
     return sim.cmd_sim(a, HOME, emit)
 
 
+def cmd_pairs(a) -> int:
+    """固定交易对列表（动态列表配置用于回测、下载数据、研究）。"""
+    from s03ft import pairs as P
+
+    cfg = Path(a.config_file)
+    extra = list(a.config or []) + ([os.environ["S03_FT_EXTRA_CONFIG"]] if os.environ.get("S03_FT_EXTRA_CONFIG") else [])
+    if a.sub == "freeze":
+        pl = P.freeze(HOME, cfg, extra)
+        lst, static = P.files(HOME, cfg)
+        return emit({"ok": bool(pl), "pairs": pl, "file": str(lst), "overlay": str(static)}, a.json,
+                    f"{cfg.name}：此刻 {len(pl)} 个交易对 → {lst}\n回测 / 下载数据时附加：-c {static}")
+    lst, _ = P.files(HOME, cfg)
+    data = json.loads(lst.read_text("utf-8")) if lst.exists() else {}
+    return emit(data or {"ok": False, "error": f"没有 {lst}"}, a.json, json.dumps(data, ensure_ascii=False, indent=1) if data else f"没有 {lst}")
+
+
 def cmd_testnet(a) -> int:
     """交易所官方模拟盘（v2.16，s03ft/testnet.py）。"""
     sys.path.insert(0, str(HOME))
@@ -508,6 +533,12 @@ def build_parser() -> argparse.ArgumentParser:
     from s03ft import testnet
 
     testnet.add_parser(sub, cmd_testnet)
+    p = sub.add_parser("pairs", help="固定交易对列表：动态列表（全市场 + 流动性过滤）配置用于回测、下载数据、研究")
+    p.add_argument("sub", choices=["freeze", "show"])
+    p.add_argument("--config-file", default=os.environ.get("S03_FT_CONFIG", "user_data/config.json"))
+    p.add_argument("-c", "--config", action="append", help="附加配置，可重复")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_pairs)
     return ap
 
 

@@ -5,7 +5,7 @@
 
 ## 先读什么（按顺序）
 
-1. `README.md` 第 1、4、6 节：框架做什么、配置在哪、上线流程。
+1. `README.md` 第 1、2、5、11 节：运行方式（五层结构）、当前默认设置、交易条件、上线流程。
 2. `docs/FRAMEWORK.md`：框架与策略的边界；`OPENCLAW.md`：由 agent 运营时的权限设计。
 3. 任务相关的文档：写策略读 `docs/STRATEGY_TEMPLATE.md` 和 `user_data/strategies/framework_base.py`；做研究读 `docs/RESEARCH_LAB.md`；部署读 `deploy/README.md`。
 
@@ -13,7 +13,7 @@
 
 - **不索取、不输出、不写入任何密钥**：私钥、API 钱包、交易所 Key、token。需要时请用户自己写进服务器上的环境文件。
 - **不下真实订单，不签名，不广播交易**。不运行 `freqtrade trade`，也不直接调用 freqtrade REST API 的 forceenter / forceexit。
-- 不修改 `dry_run`、`pair_whitelist`、`fw_trade_direction`、`fw_pair_directions`、`fw_asset_classes`（资产类别与美股永续交易对）、`fw_entry`（入场下单方式）、`fw_kill_switch`（总开关；不要删除或修改 `user_data/fw_kill.json`）、`fw_news`（尤其 `live_orders`：实盘新闻单只能由用户放开）、`fw_risk_scaling`（弹性风险，只能由用户修改）、`fw_limits`（风险限制：agent 可以用 `python -m fwresearch limits` 生成候选文件 `user_data/fw_limits.candidate.json`，但可接受最大回撤必须由用户给出，合并进配置由用户确认）、`initial_state`、`order_time_in_force`、`fw_sim_only`、`fw_testnet_only`、`max_open_trades`、`FW_DEFAULTS` 等交易配置；不恢复已暂停的交易；不批准 FreqAI 模型。
+- 不修改 `dry_run`、`pair_whitelist`、`pairlists`、`pair_blacklist`、`fw_trade_direction`、`fw_pair_directions`、`fw_asset_classes`（资产类别与美股永续交易对）、`fw_entry`（入场下单方式）、`fw_kill_switch`（总开关；不要删除或修改 `user_data/fw_kill.json`）、`fw_news`（尤其 `live_orders`：实盘新闻单只能由用户放开）、`fw_risk_scaling`（弹性风险，只能由用户修改）、`fw_limits`（风险限制：agent 可以用 `python -m fwresearch limits` 生成候选文件 `user_data/fw_limits.candidate.json`，但可接受最大回撤必须由用户给出，合并进配置由用户确认）、`initial_state`、`order_time_in_force`、`fw_sim_only`、`fw_testnet_only`、`max_open_trades`、`FW_DEFAULTS` 等交易配置；不恢复已暂停的交易；不批准 FreqAI 模型。
 - 不把想法改为 `approved`（`--by human` 只属于用户）。
 - 不为了让回测或检验“通过”而改阈值、删数据、挑区间、事后改样本外起点或删掉策略声明的压力方案；每换一次参数都是一次新的尝试，必须登记（`lab idea move --to backtesting`）。
 - 不改 `fwresearch/mcp_guard.py` 和 `deploy/openclaw/*.allow` 的白名单来放行交易、连接器或写文件类工具。
@@ -29,10 +29,11 @@
 |---|---|
 | 运行测试 | `pytest -q` 或 `s03ft test` |
 | 自检 | `s03ft doctor --research`（研究副本）/ `s03ft doctor`（服务器） |
-| 下载公开行情 | `freqtrade download-data -c $S03_FT_CONFIG --timeframes 1d 15m --timerange 20230101- --trading-mode futures` |
+| 下载公开行情 | `freqtrade download-data -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json --timeframes 1d 1h --timerange 20230101- --trading-mode futures`（配置是动态列表，先 `s03ft pairs freeze`） |
 | 筛因子（5 个币，跨币种比较） | `s03ft lab factors --tf 1d` |
 | 官方模拟盘检查（不读凭据值） | `s03ft testnet check --exchange <交易所> --online`（binance、bybit、bitget、okx、gate、hyperliquid）（`testnet run` 只能由用户启动；不要创建、读取或修改 `testnet-*.env`，不要向用户索要凭据，不要去掉 `fw_testnet_only`） |
 | 模拟端口（Binance / OKX / Hyperliquid，只用公开行情） | `s03ft sim list` / `sim data --exchange <名>` / `sim backtest --exchange <名> --strategy <类名>`（模拟盘 `sim dryrun` 只能由用户启动；不要往配置里填任何密钥，不要去掉 `fw_sim_only`） |
+| 固定交易对列表（回测前） | `s03ft pairs freeze --config-file $S03_FT_CONFIG`（只写 `user_data/pairs/`，不改配置） |
 | 偏差检查 | `s03ft research g0 --timerange 20250101-` |
 | 登记样本外起点（回测之前，只能一次） | `s03ft lab idea holdout --id <id> --start <日期>` |
 | 组合回测（主证据） | `s03ft research portfolio --all --idea <id> --trials base,stop_floor --timerange 20220101-`（每次运行自动记入想法登记簿；候选方案供 PBO） |
@@ -74,6 +75,8 @@
 - 不写“稳赚”“确定”“一定会”之类的词，不预测收益。
 
 ## 改代码时
+
+- 升级 freqtrade：先改 `pyproject.toml` 的版本，再跑 `pytest -q tests/test_freqtrade_internals.py`（框架依赖的内部行为）和全部测试，并用同一区间回测对比逐笔结果。
 
 - 两个模板（hyper-trader、Pockydetrader）共用 `fwresearch/`。改了它，就要同步到另一个仓库，并在两边都运行 `pytest -q`。
 - 提交信息写明改了什么、为什么、测试结果；不要提交 `user_data/data/`、`user_data/config-private.json`、`research/results/`、`research/lab/`、`*.env`。

@@ -26,7 +26,7 @@ CONFIG_KEYS = ("dry_run", "trading_mode", "margin_mode", "max_open_trades", "sta
                "fw_asset_classes", "fw_entry", "fw_kill_switch", "fw_news", "fw_limits", "fw_risk_scaling", "fw_sim_only", "fw_testnet_only", "fw_tradfi_markers",
                "pairlists", "timeframe")
 RISK_KEYS = ("risk_per_trade", "max_open_risk", "stop_min_pct", "stop_max_pct", "stop_min_mode", "liq_to_stop_multiple",
-             "max_position_leverage", "round_trip_cost", "funding_est", "better_fill_policy", "max_hold_days")
+             "max_position_leverage", "round_trip_cost", "funding_est", "better_fill_policy", "max_hold_days", "max_positions")
 
 
 def _sha(path: str) -> str | None:

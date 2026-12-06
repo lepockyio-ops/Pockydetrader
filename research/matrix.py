@@ -70,7 +70,7 @@ VARIANTS = {                                    # 方案 → (框架参数覆盖
     # v2.19：挂单模式（maker / limit）的成交压力——挂单价往更难成交的方向挪 0.1 个百分点（示例值），近似“价格要穿过挂单价才成交”
     "fillthru": ({"research_limit_penetration_pct": 0.1}, []),
 }
-FINGERPRINT_ENV = ("S03_EVENT_CALENDAR_GUARD", "FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
+FINGERPRINT_ENV = ("S03_PAIRS_OVERLAY", "S03_EVENT_CALENDAR_GUARD", "FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
                    "S03_TIMEFRAME_DETAIL", "S03_LIVE_CONFIG", "S03_NEWS_EVENTS_HISTORY")
 
 
@@ -102,9 +102,27 @@ def strategy_args() -> list[str]:
     return args
 
 
+def pairs_overlay() -> str | None:
+    """配置用动态交易对列表（全市场 + 流动性过滤）时，回测要附加固定列表（s03ft pairs freeze 生成）。
+    S03_PAIRS_OVERLAY 指定时用它；没有固定列表时停止并提示（不让研究静默地用别的列表）。"""
+    if os.environ.get("S03_PAIRS_OVERLAY"):
+        return os.environ["S03_PAIRS_OVERLAY"]
+    try:
+        cfg = json.loads(Path(CONFIG).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not any((p or {}).get("method") != "StaticPairList" for p in (cfg.get("pairlists") or [{"method": "StaticPairList"}])):
+        return None
+    f = Path("user_data/pairs") / f"{Path(CONFIG).stem}.static.json"
+    if not f.exists():
+        raise SystemExit(f"{CONFIG} 用动态交易对列表，回测需要固定列表：先运行 s03ft pairs freeze --config-file {CONFIG}")
+    return str(f)
+
+
 def config_args() -> list[str]:
     extra = ["-c", os.environ["S03_FT_EXTRA_CONFIG"]] if os.environ.get("S03_FT_EXTRA_CONFIG") else []
-    return ["-c", CONFIG, *extra]
+    ov = pairs_overlay()
+    return ["-c", CONFIG, *(["-c", ov] if ov else []), *extra]
 
 
 def _sha(paths) -> str:

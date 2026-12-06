@@ -27,12 +27,13 @@ def test_configs_default_strategy_and_limits(f):
     assert c["strategy"] == "MartinLukPullback" and c["max_open_trades"] == -1
     assert isinstance(c["stake_amount"], (int, float))                      # freqtrade：持仓数不限时 stake_amount 不能也是 unlimited
     lim = c["fw_limits"]
-    assert all(lim[k] is None for k in F.LIMIT_KEYS)                          # 没有替你填数值
+    assert all(lim[k] is None for k in F.LIMIT_KEYS if k != "max_positions")  # 没有替你填数值
+    assert lim["max_positions"] == {"crypto": 5, "us_equity": 5}             # 用户设定（v2.28）
 
 
 @pytest.mark.real_defaults
 def test_no_builtin_defaults():
-    assert all(F.FW_DEFAULTS[k] is None for k in F.LIMIT_KEYS)
+    assert all(F.FW_DEFAULTS[k] is None for k in F.LIMIT_KEYS if k != "max_positions")
     probs = F.limits_problems(F.FW_DEFAULTS)
     assert len(probs) == 2 and "risk_per_trade" in probs[0] and "max_open_risk" in probs[1]
     with pytest.raises(ValueError):
@@ -59,7 +60,7 @@ def test_bot_start_refuses_without_limits():
 def test_config_limits_validation_and_priority():
     assert F.config_limits({"fw_limits": {"risk_per_trade": None, "_说明": "x"}}) == {}
     with pytest.raises(ValueError):
-        F.config_limits({"fw_limits": {"max_positions": 3}})
+        F.config_limits({"fw_limits": {"bogus": 3}})
     s = strat(params={"risk_per_trade": 0.003}, config={"fw_limits": {"risk_per_trade": 0.002}})
     assert s.fw["risk_per_trade"] == 0.002                                      # 配置（你设定）优先于策略
     bad = {**F.FW_DEFAULTS, "risk_per_trade": 0.02, "max_open_risk": 0.01}

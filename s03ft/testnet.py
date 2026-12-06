@@ -95,7 +95,7 @@ def offline_api(ex: dict):
     import ccxt
 
     api = getattr(ccxt, ex["name"])(json.loads(json.dumps(ex.get("ccxt_config") or {})))
-    native = ex["name"] in ("bybit",)                      # freqtrade 2026.10 里 supports_demo_trading = True 的交易所
+    native = ex["name"] in ("bybit",)                      # freqtrade 2026.11 里 supports_demo_trading = True 的交易所
     if ex.get("demo_trading") and (native or (ex.get("_ft_has_params") or {}).get("supports_demo_trading")):
         api.enable_demo_trading(True)
     return api

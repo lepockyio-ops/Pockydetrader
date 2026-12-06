@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback v2.26）
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback v2.28）
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -18,8 +18,8 @@
 |---|---|---|
 | 交易所 | Binance USDⓈ-M 永续，逐仓 | 用户设定 |
 | 交易方向 | 多空都做（`fw_trade_direction: both`）；可改为只做多 `long` 或只做空 `short`，或用 `fw_pair_directions` 按交易对设置 | 用户设定 |
-| 交易对 | BTC、ETH、SOL、BNB、HYPE（`pair_whitelist`；可删减或追加，同步修改 `monitor.toml` 的 `pairs`，见 README 第 4 节） | 用户设定 |
-| 同时持仓 | v2.23 起不限（`max_open_trades = -1`），由总在险风险约束 | 用户设定 |
+| 交易对 | 全市场永续（加密货币 + 美股永续）+ 流动性过滤（`pairlists`；见 README 第 4 节“交易对范围”） | 用户设定 |
+| 同时持仓 | 加密货币 5 笔、美股永续 5 笔（`fw_limits.max_positions`）；freqtrade 的 `max_open_trades` 保持 -1 | 用户设定 |
 | 运行模式 | `dry_run: true`（改为 false 属于 G9，只能由你操作） | 用户设定 |
 | 周期 | **只由策略的 `timeframe` 决定**；配置里不要写 `timeframe`（会覆盖策略，`s03ft doctor` 会检查） | 已核验事实 |
 | 本地试跑 | `user_data/config-test-okx.json`（OKX 公开数据，不需要账号）；本机专属设置（例如代理证书）放在仓库外，用 `S03_FT_EXTRA_CONFIG` 附加 | — |
@@ -31,7 +31,7 @@
  lab idea   lab factors          research g0     research portfolio / run   lab stats / lab matrix   idea move --by human
 ```
 
-每一步的命令见 `README.md` 第 6 节。每换一次参数都是一次新的尝试，要登记（`lab idea move --to backtesting`），它会进入 Deflated Sharpe 的尝试次数。
+每一步的命令见 `README.md` 第 11 节。每换一次参数都是一次新的尝试，要登记（`lab idea move --to backtesting`），它会进入 Deflated Sharpe 的尝试次数。
 
 ## 3. 框架保证什么、不保证什么
 
@@ -107,6 +107,8 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.0 | 改为策略留空的框架模板 |
 | v2.2 | 研究前端：想法登记、因子库、统计检验；加入 HYPE 与跨币种比较 |
 | v2.3–v2.5 | 新闻事件守卫（BlockBeats + Odaily，规则只看正文） |
+| v2.28 | 所有配置默认全市场（加密货币 + 美股永续）+ 流动性过滤（实盘模板与本地试跑配置也改为动态列表，美股个股事件文件不再是必要条件）；按资产类别的持仓数上限 `fw_limits.max_positions`（加密货币 5、美股永续 5，用户设定，可改、可写 null 不限）；`s03ft pairs freeze` 生成固定列表供回测、下载数据和研究矩阵使用 |
+| v2.27 | freqtrade 升级到 2026.11（要求 pandas ≥ 3.0；Hyperliquid 只减仓订单的成交数量修正；回测回撤计入合约持仓浮动盈亏；价格取整重写）。框架代码不需要改动：全部测试通过，MartinLukPullback 同一区间回测 224 笔逐笔一致，新闻触发重新评估在 dry-run 实测正常；新增 `tests/test_freqtrade_internals.py` 核对框架依赖的 freqtrade 内部行为 |
 | v2.26 | 项目改名 Pockydetrader；官方模拟盘交易对体检 `s03ft testnet pairs`（只保留可交易、行情新鲜、有成交的交易对，`testnet run` 默认使用）；只读对账 `s03ft testnet reconcile`（交易所持仓 / 挂单 ↔ freqtrade 数据库） |
 | v2.25 | 宏观事件守卫并入新闻：Odaily / BlockBeats / EQN 快讯确认了发布时间（预告）或已公布（确认）的 CPI、PPI、非农、FOMC、PCE、GDP、鲍威尔讲话，在发布前 120 分钟到后 60 分钟拦截全部新开仓（`fw_news.macro_guard`，可关闭）；没有快讯就不拦；官方日历守卫改为可选、默认关闭（`S03_EVENT_CALENDAR_GUARD=1` 恢复），`s03ft doctor` 只在开启时检查日历 |
 | v2.24 | MartinLukPullback 自带默认风险配置：单笔 0.406%、总在险 2.03%（用户设定的 15% 最大回撤 ÷ 测量回测最大回撤 36.95R，持仓峰值 5）；弹性风险 `fw_risk_scaling`：按已实现回撤分档缩放单笔与总在险风险（33% / 50% / 67% → 0.75 / 0.5 / 0.25，示例值），收复后恢复；配置填了值就覆盖策略 |
@@ -131,5 +133,5 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 
 ## 来源
 
-- freqtrade 2026.10 文档：[Strategy callbacks](https://www.freqtrade.io/en/stable/strategy-callbacks/)、[Backtesting](https://www.freqtrade.io/en/stable/backtesting/)、[Configuration](https://www.freqtrade.io/en/stable/configuration/)
+- freqtrade 2026.11 文档：[Strategy callbacks](https://www.freqtrade.io/en/stable/strategy-callbacks/)、[Backtesting](https://www.freqtrade.io/en/stable/backtesting/)、[Configuration](https://www.freqtrade.io/en/stable/configuration/)
 - 外部审查报告（2026-10-30，审计提交 `eb44d2b`），修正记录见 git 提交 v2.6

@@ -65,7 +65,7 @@ def test_exchange_specific_settings():
 
 
 def test_binance_stock_pairs_exist_in_freqtrade_tiers():
-    """Binance API 在本环境返回 451；用 freqtrade 2026.10 自带的 Binance 杠杆档位表核对交易对存在。"""
+    """Binance API 在本环境返回 451；用 freqtrade 2026.11 自带的 Binance 杠杆档位表核对交易对存在。"""
     import freqtrade
 
     tiers = json.loads((Path(freqtrade.__file__).parent / "exchange" / "binance_leverage_tiers.json").read_text("utf-8"))

@@ -35,7 +35,7 @@ useradd --system --home /var/lib/s03-ft --shell /usr/sbin/nologin s03trader
 
 # 2. 代码与依赖（锁定 freqtrade 版本）
 mkdir -p /opt/s03 && cp -r ft-s03 /opt/s03/ && python3 -m venv /opt/s03/venv
-/opt/s03/venv/bin/pip install freqtrade==2026.10 websocket-client requests
+/opt/s03/venv/bin/pip install freqtrade==2026.11 websocket-client requests
 chown -R root:root /opt/s03 && chmod -R go-w /opt/s03
 
 # 3. 参数与密钥
@@ -76,7 +76,7 @@ sudo -u s03trader -E /opt/s03/venv/bin/freqtrade show-config -c /etc/s03/ft-conf
 ```
 
 v2.25 起官方事件日历不是必要条件（`S03_EVENT_CALENDAR_GUARD=0`），宏观事件由新闻守卫在快讯确认后拦截；不启用新闻采集就没有宏观守卫。
-首次启动前，在 `/etc/s03/ft-config.json` 的 `fw_limits` 填写单笔风险与总在险风险（v2.23 起没有默认值，没填 freqtrade 拒绝启动；怎么定见 README 第 4 节）。
+首次启动前，在 `/etc/s03/ft-config.json` 的 `fw_limits` 填写单笔风险与总在险风险（v2.23 起没有默认值，没填 freqtrade 拒绝启动；怎么定见 README 第 5 节）。
 首次启动由你执行 `systemctl start s03-freqtrade s03-ft-gate s03-ft-monitor`，确认正常后，日常启停才交给 s03-ops。
 
 （可选，v2.22）EQN 事件触发扫描：`s03-news-eqn.service`（常驻，不需要密钥）。自检 `cd /opt/s03/ft-s03 && /opt/s03/venv/bin/python -m fwresearch news eqn-check`

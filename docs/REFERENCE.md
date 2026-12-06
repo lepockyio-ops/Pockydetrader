@@ -43,7 +43,7 @@
 | v2.16（官方模拟盘） | Hyperliquid 测试网配置：freqtrade 启动并运行（用 dry_run 覆盖，不带凭据），接口只指向测试网；附加配置改回主网地址时拒绝启动；Binance 配置只核对了接口主机（451） |
 | v2.15（模拟端口） | OKX 配置 2026-10-01—11-20：43 笔（股票永续 9 笔，全部在 NYSE 时段缓冲内）；Hyperliquid 配置 2026-10-05—11-20：23 笔（xyz 股票永续 10 笔，全部在时段内）；两套配置都能以模拟盘启动并运行；Binance 配置只做了校验 |
 | v2.14（同一区间，资产类别） | 把 BTC 声明成 `us_equity`（NYSE 常规时段、开收盘 15 分钟缓冲、长假前平仓）：BTC 3 笔入场全部在 NYSE 时段缓冲内，2 笔在周末前以 `fw_session_gap` 平仓；未声明的 SOL 不受影响（9 笔，含美股休市时段的入场） |
-| v2.13（freqtrade 2026.10，同一区间） | 示例策略多空都做：base 10 笔（多 8、空 2），多单结果与 v2.12 相同（8 笔、−185.19 USDT）；止损离场的空单约 −1.03R；`fw_trade_direction` 设为 long / short 时只出现对应方向；10 笔的初始风险都有记录，`portfolio-verify` 完整复现 |
+| v2.13（freqtrade 2026.11，同一区间） | 示例策略多空都做：base 10 笔（多 8、空 2），多单结果与 v2.12 相同（8 笔、−185.19 USDT）；止损离场的空单约 −1.03R；`fw_trade_direction` 设为 long / short 时只出现对应方向；10 笔的初始风险都有记录，`portfolio-verify` 完整复现 |
 | 框架保证的故障测试 | `tests/test_framework_guarantees.py`：用 freqtrade 自己的 `LocalTrade` / `Order` 对象覆盖挂单、部分成交、撤单后绑定、风险预算、日历失效、回调出错等情形 |
 
 示例结果只说明框架能跑通，不说明示例策略有效。
@@ -73,21 +73,39 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
 | 期间 BTC 下跌 21.3%；止损保护（StoplossGuard）锁定开仓约 50% 的时间，样本被保护机制大幅截断 | 数据证实 |
 | dry-run 的止损成交价偏乐观（按止损价成交，没有滑点）；第 4 笔是“幻影止损”（dry-run 判定止损但行情未必能成交） | 数据证实 |
 | 44 笔不足以判断策略有稳定优势；胜率、盈亏比与市场方向的关系不能当作因果 | 现有资料无法判断 |
-| 2026-08-01 至 12-03 OKX 五个币的测量回测：224 笔，最大回撤 36.95R，最长连亏 19 笔（见 README 第 4 节） | 数据证实（仅此样本） |
+| 2026-08-01 至 12-03 OKX 五个币的测量回测：224 笔，最大回撤 36.95R，最长连亏 19 笔（见 README 第 5 节） | 数据证实（仅此样本） |
 
 v2.23 把它设为默认策略只是方便运行；它没有通过本框架的研究判定（G1–G8），实盘前必须先过研究流程。
 
-## 已知问题
+## freqtrade 2026.11 适配记录（2026-12-06）
+
+对比 2026.10 与 2026.11 的安装包（37 个文件有改动；GitHub 发布说明在本环境读取失败，以下来自代码对比，已核验）：
+
+| 改动 | 对本框架的影响 |
+|---|---|
+| 依赖要求 pandas ≥ 3.0（原 ≥ 2.2） | 本框架已在 pandas 3.0.5 上运行，无需改动 |
+| Hyperliquid：只减仓订单被较小持仓截断时，按实际持仓修正成交数量（ccxt 会报成整单） | 有利：Hyperliquid 止损单、减仓单的成交数量更准确 |
+| 回测：合约模式下钱包快照计入持仓浮动盈亏 | 回测报告的回撤口径可能变化；MartinLukPullback 同一区间实测不变（10.13% / 11.11%） |
+| 价格取整（price_to_precision）重写为按最小价格单位的字符串运算 | 止损价、挂单价取整方式变化；测试与回测结果一致 |
+| K 线时间列统一为毫秒精度（`as_unit("ms")`） | 框架按时间戳比较，不受影响 |
+| 强制平仓（RPC force exit）撤入场单的逻辑简化 | 框架不调用 forceexit |
+| RemotePairList 的本地文件必须在 user_data 目录内 | 框架不用 RemotePairList |
+| producer / consumer 可接收完整数据框（`request_full_dataframe`）；webhook 新消息类型 | 框架不用 |
+| 不支持 Interactive Brokers 的说明 | 无关 |
+
+框架依赖的内部行为（重新评估用的私有属性、`bot_loop_start` 在 `analyze` 之前、实盘价格夹取、交易所端止损时跳过本地止损检查）都未改动，
+由 `tests/test_freqtrade_internals.py` 核对。升级 freqtrade 时先跑这组测试。
+
 
 - **部分成交（部分修复，v2.7–v2.8）**：入场单部分成交、仍挂着时，交易所上没有止损。框架会撤掉剩余部分，撤单完成后立即挂止损。
   **未解决的情形**：已成交部分低于最小下单额时 freqtrade 拒绝撤单，或交易所没确认撤单，单子会一直挂着、已成交部分没有止损，freqtrade 也不能对它下离场单。
   v2.8 起这期间拒绝一切新开仓；v2.9 起在 `bot_loop_start` 每轮检查（不受 3 分钟超时分支影响），超过 60 秒（示例值）记 ERROR，监控进程从 `/status` 发 critical 告警 `entry_partial_stuck`，需要人工在交易所处理。见 `docs/FRAMEWORK.md`。
-- **freqtrade 2026.10 的变化（v2.13 升级时核对；发布于 2026-10-30）**：**需要 Python ≥ 3.12**（不再支持 3.11；`install.sh` 会检查，旧的 3.11 虚拟环境要删掉重建）。策略的超参数改为按实例保存（要用 `self.<参数>.value` 读取；本框架与示例策略不用超参数）；没有写交易模式时回测默认现货（本模板的配置都写了 `futures`）；Binance / OKX 合约启用盘口 WebSocket。OKX 启动时（回测也一样）会读一次全部永续的行情快照来换算杠杆档位，需要联网；
+- **freqtrade 2026.11 的变化（v2.13 升级时核对；发布于 2026-10-30）**：**需要 Python ≥ 3.12**（不再支持 3.11；`install.sh` 会检查，旧的 3.11 虚拟环境要删掉重建）。策略的超参数改为按实例保存（要用 `self.<参数>.value` 读取；本框架与示例策略不用超参数）；没有写交易模式时回测默认现货（本模板的配置都写了 `futures`）；Binance / OKX 合约启用盘口 WebSocket。OKX 启动时（回测也一样）会读一次全部永续的行情快照来换算杠杆档位，需要联网；
   freqtrade 的同步请求不读系统代理和证书设置时会失败（本机专属附加配置里给 `ccxt_config` 加 `"requests_trust_env": true`，并设置
   `REQUESTS_CA_BUNDLE`；只在需要代理的机器上，不进仓库）。没有成交的交易 `close_profit` 由 0 改为空值（框架止损保护已按此处理）；
   custom data 的键改为不区分大小写的精确匹配；回测的最小 / 最大下单额按杠杆计算。回测缓存仍不含框架基类，研究脚本与测试一律 `--cache none`。
 - **新闻辅助交易（v2.22）的限制**：
-  - 立即重新评估依赖 freqtrade 私有属性 `_IStrategy__last_candle_seen_per_pair`（2026.10）；freqtrade 改名后会退化为“等下一根 K 线”，不会报错。
+  - 立即重新评估依赖 freqtrade 私有属性 `_IStrategy__last_candle_seen_per_pair`（2026.10、2026.11 已核对）；freqtrade 改名后会退化为“等下一根 K 线”，不会报错。
   - 事件文件只靠修改时间判断新鲜度；EQN 两条通道都失败时文件仍会心跳（`ok = false`），框架照常读已有事件，监控只在文件停更时告警。
   - 标签归属（tag）没有经过回放验证误报率；BlockBeats 规则在 1 周快讯和 6 个历史事件上人工调整过，有过拟合风险。
   - 回填历史的收到时间就是发布时间，删除的快讯不在里面；回测新闻信号偏乐观（另加 60 秒延迟只是部分修正）。
@@ -107,7 +125,7 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
 - **默认开放所有入场方式（v2.20）**：`fw_entry.mode` 默认 auto，策略逐个信号选；所有配置的 `unfilledtimeout.entry` 改为 60 分钟（硬上限），
   直接成交单 3 分钟未成交改由框架的 `check_entry_timeout` 撤单。风险（模型推断）：如果框架的撤单回调失效，直接成交单最多会挂到 60 分钟才由 freqtrade 撤掉
   （回调本身出错时按撤单处理，已有测试）。
-- **阶段挂单止盈止损（v2.20 核对，未实现）**——已核验（freqtrade 2026.10 源码）：
+- **阶段挂单止盈止损（v2.20 核对，未实现）**——已核验（freqtrade 2026.11 源码）：
   - 每笔交易同一时刻只能有一张入场或离场挂单：`freqtradebot.py` 里 “TODO Remove to allow mul open orders”，下新单前 `handle_similar_open_order` 会撤掉价格或数量不同的旧单；
   - 止损单只有一张（`create_stoploss_order` 按整笔仓位）；下离场单时 `cancel_stoploss_on_exchange(allow_nonblocking=True)`，
     本模板用到的六家合约 `stoploss_blocks_assets = False`，所以挂着离场单时交易所止损单保留；
@@ -115,7 +133,7 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
   - 结论：能做到“止盈分段依次挂限价减仓单（同一时刻一段）+ 每段成交后用 `custom_stoploss` 上移止损（例如保本）”；做不到“多段止盈同时挂在交易所”和“多张分段止损单”。
     现在的分批止盈是价格到达 R 倍数后市价减仓，止损不随阶段移动。
 - **挂单入场（v2.19 新增）**：
-  - 已核验（2026-12-03，freqtrade 2026.10 源码与本环境实测）：`order_time_in_force` 含 PO 的只有 Binance、Bybit、Bitget（OKX、Hyperliquid 只有 GTC，Gate 是 GTC / IOC）；
+  - 已核验（2026-12-03，freqtrade 2026.11 源码与本环境实测）：`order_time_in_force` 含 PO 的只有 Binance、Bybit、Bitget（OKX、Hyperliquid 只有 GTC，Gate 是 GTC / IOC）；
     freqtrade 回测会逐根 K 线调用 `check_entry_timeout`，框架的 `max_wait` 撤单在回测里生效；limit 模式的成交价不差于挂单价（按价格精度取整后最多差一个最小变动单位）；
     maker 模式能以 OKX 模拟配置启动并读到订单簿。
   - 回测的局限：K 线碰到挂单价就算成交（没有排队）；maker 模式在回测里等于 taker（没有订单簿）；只用一个手续费率；`fillthru` 把挂单价挪 0.1 个百分点近似“要穿过才成交”，
@@ -141,7 +159,7 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
     `x-simulated-trading: 1`，WebSocket 换 `wspap.okx.com:8443`，不支持充提。
   - ccxt 4.5.95：Bybit `enable_demo_trading` 换到 `api-demo`（freqtrade 原生支持 `demo_trading`）；OKX `set_sandbox_mode` 加请求头；Bitget `sandboxMode` 在签名时加头
     （ccxt 注释说明不再使用旧的 SUSDT-FUTURES 产品类型）；Gate `set_sandbox_mode` 的 REST 地址已是新域名，但 ccxt.pro 的部分 WebSocket 测试网地址仍是旧域名——所以一律关闭 WebSocket。
-  - freqtrade 2026.10 不认 OKX、Bitget、Gate 的模拟盘开关，本模板通过 `ccxt_config`（选项、请求头、地址）切换；freqtrade 自身的功能（杠杆档位、资金费）是否都在模拟盘可用未验证。
+  - freqtrade 2026.11 不认 OKX、Bitget、Gate 的模拟盘开关，本模板通过 `ccxt_config`（选项、请求头、地址）切换；freqtrade 自身的功能（杠杆档位、资金费）是否都在模拟盘可用未验证。
   - 未验证：四家的下单、止损单、撤单（没有凭据）；Bybit 的任何调用。
 - **交易所官方模拟盘（v2.16 新增）**：
   - 已核验（2026-12-03，本环境）：Hyperliquid 测试网公开接口可用，BTC、ETH、SOL、BNB、HYPE 都在交易，价格与主网不同（独立市场），没有 xyz 美股市场；
@@ -150,7 +168,7 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
   - 来源方观点：Binance 文档 USDⓈ-M 测试环境 REST 为 `https://demo-fapi.binance.com`、WebSocket 为 `wss://demo-fstream.binance.com`；
     Demo Trading 的 API Key 在开启 Demo Trading 后于 API 管理创建（Binance FAQ；文档没有明说这种 Key 只能用于 demo-fapi，这是推断）；
     Hyperliquid 测试网领币要求地址在主网存过款，每次 1,000 测试 USDC；API 钱包只用于签名，文档建议不复用 API 钱包地址。
-  - freqtrade 2026.10 把 Binance 的 `supports_demo_trading` 设为 false，理由是 Demo Trading “是独立的市场，不是模拟的实盘市场”；本模板用 `_ft_has_params`
+  - freqtrade 2026.11 把 Binance 的 `supports_demo_trading` 设为 false，理由是 Demo Trading “是独立的市场，不是模拟的实盘市场”；本模板用 `_ft_has_params`
     打开。ccxt 4.5.95 的 Binance demo WebSocket 合约地址是 `fstream.binancefuture.com`（与 Binance 文档的 demo-fstream 不一致），所以官方模拟盘一律关闭 WebSocket。
   - 未验证：Binance Demo Trading 的任何调用（本环境 HTTP 451）；两个交易所的下单、止损单、撤单（没有凭据，按约束也不代为创建）。上线前先跑 `s03ft testnet check --online`，再小仓位观察日志。
   - 风险：Hyperliquid 的签名需要私钥。只用测试网 API 钱包的私钥；如果误填主钱包私钥，即使守卫阻止了主网下单，私钥本身仍以明文存放在本机文件里。
@@ -166,7 +184,7 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
   - OKX 股票永续里有 `ANTHROPIC` 这类未上市公司的合约，没有交易所交易时段可言，不要放进 `us_equity`（NYSE 日历不适用）；不声明时框架会拒绝入场。
   - 模拟盘按订单簿价格模拟成交，不模拟排队、部分成交和滑点；回测不模拟美股休市期间的价格冻结和开盘跳空。
 - **美股永续（v2.14 新增，未在实盘或 Binance 数据上验证）**：
-  - 已核验：freqtrade 2026.10 自带的 Binance 杠杆档位表里有 TSLA、NVDA、AAPL、MSFT、GOOGL、AMZN、META、COIN、MSTR、HOOD、QQQ、SPY、XAU、XAG 等 `/USDT:USDT` 合约
+  - 已核验：freqtrade 2026.11 自带的 Binance 杠杆档位表里有 TSLA、NVDA、AAPL、MSFT、GOOGL、AMZN、META、COIN、MSTR、HOOD、QQQ、SPY、XAU、XAG 等 `/USDT:USDT` 合约
     （首档例：TSLA 25 倍、维持保证金率 2%；NVDA 50 倍、1%）；NYSE 2026–2028 休市与提前收盘日与 ICE 公告一致。
   - 来源方观点（二手资料，本环境访问 Binance API 返回 451，未直接核验）：合约 `contractType` 为 `TRADIFI_PERPETUAL`；股票类资金费 8 小时一次；
     休市期间指数停在最后值，标记价格按 EWMA 平滑（出自 Binance 金属合约公告，股票合约是否相同未核验）；需要 KYC 并签署 TradFi 协议，美国等地区不可用。

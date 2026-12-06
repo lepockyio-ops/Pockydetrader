@@ -27,7 +27,7 @@
   - 资产类别（v2.14，fw_assets.py）：配置 fw_asset_classes 把交易对归到某个类别（例如 us_equity），按交易日历限制开仓时段、
     收盘 / 长假 / 个股事件前平仓，并用只能更严格的参数覆盖风险设置；交易所标为 TradFi 却没声明的合约拒绝入场。
 已知限制见 docs/REFERENCE.md 的“已知问题”。
-所有数值是示例值，不代表适合任何策略；在子类里用 framework_params 覆盖。需要 freqtrade 2026.10。
+所有数值是示例值，不代表适合任何策略；在子类里用 framework_params 覆盖。需要 freqtrade 2026.11。
 """
 from __future__ import annotations
 
@@ -72,6 +72,9 @@ FW_DEFAULTS = {
     "stop_max_pct": 3.0,
     "stop_min_mode": "skip",                        # skip / floor；研究方案 stop_floor 通过 S03_RESEARCH_OVERRIDES 切换（只在回测里）
     "max_hold_days": None,
+    # 每个资产类别最多同时持有几笔（含挂着的入场单）。没有归入资产类别的交易对算 crypto；美股永续是 us_equity。
+    # 用户设定；配置 fw_limits.max_positions 可改，某一类写 null 表示不限。freqtrade 自己的 max_open_trades 保持 -1（不限）。
+    "max_positions": {"crypto": 5, "us_equity": 5},
     # 官方事件日历守卫（v2.25 起可选、默认关闭）：宏观事件守卫并入新闻（fw_news.macro_guard：快讯确认了发布时间才拦）。
     # 打开（S03_EVENT_CALENDAR_GUARD=1 或 framework_params）后恢复 v2.24 以前的行为：日历时间前后不开仓，日历不可用时拒绝入场。
     "event_calendar_guard": os.environ.get("S03_EVENT_CALENDAR_GUARD", "0") == "1",
@@ -118,7 +121,7 @@ FW_DEFAULTS = {
 }
 
 # v2.23：用户在 freqtrade 配置里设定的限制（"fw_limits": {...}），优先级高于策略的 framework_params。
-LIMIT_KEYS = ("risk_per_trade", "max_open_risk", "corr_threshold", "max_hold_days")
+LIMIT_KEYS = ("risk_per_trade", "max_open_risk", "corr_threshold", "max_hold_days", "max_positions")
 REQUIRED_LIMITS = ("risk_per_trade", "max_open_risk")
 
 
@@ -130,7 +133,10 @@ def config_limits(config: dict) -> dict:
     unknown = set(raw) - set(LIMIT_KEYS) - {"_说明"}
     if unknown:
         raise ValueError(f"fw_limits 含未知字段：{sorted(unknown)}；可用：{list(LIMIT_KEYS)}")
-    return {k: raw[k] for k in LIMIT_KEYS if raw.get(k) is not None}
+    out = {k: raw[k] for k in LIMIT_KEYS if raw.get(k) is not None}
+    if isinstance(out.get("max_positions"), dict):          # 按类别合并：只写了一类时，其他类别沿用默认
+        out["max_positions"] = {**FW_DEFAULTS["max_positions"], **out["max_positions"]}
+    return out
 
 
 def limits_problems(fw: dict) -> list[str]:
@@ -148,6 +154,15 @@ def limits_problems(fw: dict) -> list[str]:
     c = fw.get("corr_threshold")
     if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float)) or not (0 < float(c) <= 1)):
         probs.append(f"corr_threshold = {c!r} 无效：0 到 1 之间，或 null 关闭")
+    mp = fw.get("max_positions")
+    if mp is not None:
+        if not isinstance(mp, dict):
+            probs.append("max_positions 必须是对象，例如 {\"crypto\": 5, \"us_equity\": 5}")
+        else:
+            bad = {k: v for k, v in mp.items()
+                   if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0)}
+            if bad:
+                probs.append(f"max_positions 的值必须是不小于 0 的整数或 null（不限）：{bad}")
     h = fw.get("max_hold_days")
     if h is not None and (isinstance(h, bool) or not isinstance(h, (int, float)) or float(h) <= 0):
         probs.append(f"max_hold_days = {h!r} 无效：正数天数，或 null 关闭")
@@ -462,8 +477,10 @@ class FrameworkStrategy(IStrategy):
             raise ValueError("风险限制设置有问题：" + "；".join(lp))
         rs = self.scaling_settings()                       # v2.24：弹性风险；取值无效时报错
         if not self.is_template:
-            logger.info("风险设置：单笔 %s、总在险 %s（来源：%s）；弹性风险：%s", self.fw.get("risk_per_trade"), self.fw.get("max_open_risk"),
-                        "配置 fw_limits" if config_limits(cfg) else "策略默认值", (f"开启，最大回撤 {rs['max_dd_pct']}%，分档 {rs['tiers']}"
+            logger.info("风险设置：单笔 %s、总在险 %s（来源：%s）；持仓数上限 %s；弹性风险：%s", self.fw.get("risk_per_trade"),
+                        self.fw.get("max_open_risk"),
+                        "配置 fw_limits" if set(config_limits(cfg)) & set(REQUIRED_LIMITS) else "策略默认值",
+                        self.fw.get("max_positions") or "不限", (f"开启，最大回撤 {rs['max_dd_pct']}%，分档 {rs['tiers']}"
                                                                               if rs["enabled"] else "关闭"))
         ep = E.config_problems(cfg)                        # v2.19：入场下单方式
         if ep:
@@ -941,6 +958,10 @@ class FrameworkStrategy(IStrategy):
         if guard:
             logger.info("框架止损保护：%s，拒绝新开仓：%s", guard, pair)
             return False
+        mp = self._max_positions_reason(pair, open_trades)
+        if mp:
+            logger.info("持仓数上限：%s，拒绝入场：%s", mp, pair)
+            return False
         open_risk = self._open_risk(open_trades)
         if open_risk is None:
             logger.info("已有仓位或挂单缺少止损 / 计划，拒绝新增风险：%s", pair)
@@ -1148,6 +1169,19 @@ class FrameworkStrategy(IStrategy):
         except Exception:
             return []
         return [(p, "1d") for p in pairs]
+
+    def position_class(self, pair: str) -> str:
+        """持仓数上限按哪个类别计：资产类别名；没有归类的是 crypto。"""
+        return self.asset_class(pair) or "crypto"
+
+    def _max_positions_reason(self, pair: str, open_trades) -> str | None:
+        limits = self.fw.get("max_positions") or {}
+        cls = self.position_class(pair)
+        cap = limits.get(cls)
+        if cap is None:
+            return None
+        n = sum(1 for t in open_trades if t.pair != pair and self.position_class(t.pair) == cls)
+        return f"{cls} 已有 {n} 笔持仓或挂单（上限 {cap}）" if n >= int(cap) else None
 
     def _corr_ok(self, pair: str, others, is_short: bool = False) -> bool:
         """与已持仓或挂单是不是同一笔风险（30 日日收益相关系数）：同方向时相关系数 > corr_threshold 拒绝；

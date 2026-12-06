@@ -14,7 +14,7 @@
 auto 模式下每个信号的下单方式（策略在信号行写，框架写进 enter_tag 的 m=）：
   fw_entry_mode = taker / maker / limit；没写时：有 fw_entry_price → limit，否则 → taker（与 v2.18 及以前相同）。
   写了无效值：拒绝入场。锁定模式（mode 不是 auto）时忽略 fw_entry_mode。
-  只挂 maker 单（post-only）用 freqtrade 自己的 "order_time_in_force": {"entry": "PO"}；freqtrade 2026.10 只在 Binance、Bybit、
+  只挂 maker 单（post-only）用 freqtrade 自己的 "order_time_in_force": {"entry": "PO"}；freqtrade 2026.11 只在 Binance、Bybit、
   Bitget 上支持 PO（OKX、Gate、Hyperliquid 只有 GTC / IOC），taker 模式不能配 PO（会被交易所拒单）。
 
 挂单价格（做多为例，做空方向相反）：
@@ -35,7 +35,7 @@ from __future__ import annotations
 SIGNAL_MODES = ("taker", "maker", "limit")
 MODES = ("auto",) + SIGNAL_MODES
 DEFAULTS = {"mode": "auto", "max_wait_min": 60, "taker_wait_min": 3, "cancel_on_opposite_signal": True, "limit_fallback": "skip"}
-PO_EXCHANGES = ("binance", "bybit", "bitget")       # freqtrade 2026.10 的 order_time_in_force 含 "PO"
+PO_EXCHANGES = ("binance", "bybit", "bitget")       # freqtrade 2026.11 的 order_time_in_force 含 "PO"
 
 
 def parse(config: dict) -> dict:
@@ -94,7 +94,7 @@ def config_problems(config: dict) -> list[str]:
     if tif == "PO" and c["mode"] in ("taker", "auto"):
         probs.append(f"{c['mode']} 模式不能配 order_time_in_force.entry = PO（直接成交的单会被交易所拒绝；PO 只配锁定的 maker / limit 模式）")
     if tif == "PO" and name and name not in PO_EXCHANGES:
-        probs.append(f"{name} 在 freqtrade 2026.10 里不支持 PO（支持的：{', '.join(PO_EXCHANGES)}）")
+        probs.append(f"{name} 在 freqtrade 2026.11 里不支持 PO（支持的：{', '.join(PO_EXCHANGES)}）")
     return probs
 
 

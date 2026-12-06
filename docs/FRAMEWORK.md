@@ -67,6 +67,10 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   `category = "macro"`、`bias = "neutral"`。BlockBeats / Odaily 写进 `news_blocks.json`（`build_blocks`），EQN 写进 `news_events.json`。
   `fw_news.guard` 先查 `in_macro_window`（收到之前不算知道），命中拦全部方向。官方日历 `_calendar` 在 `event_calendar_guard = False`
   （默认）时直接放行、不返回时间。
+- **持仓数上限（v2.28）**：`FW_DEFAULTS["max_positions"] = {"crypto": 5, "us_equity": 5}`，配置 `fw_limits.max_positions` 按类别合并覆盖。
+  `position_class(pair)` = 资产类别名，没有归类为 `crypto`；`_confirm_entry` 在总在险风险之前检查同类别的未平交易（含挂单）数。
+  freqtrade 的 `max_open_trades` 保持 -1。配置用动态交易对列表时，研究矩阵自动附加 `user_data/pairs/<配置名>.static.json`
+  （`s03ft pairs freeze` 生成；`S03_PAIRS_OVERLAY` 可指定）。
 - **弹性风险（v2.24，`fw_ops.scale_settings / realized_drawdown_pct / scale_factor`）**：设置合并顺序为框架默认（关闭）< 策略 `risk_scaling`
   < 配置 `fw_risk_scaling`。`risk_scale(now)` 用已平仓交易（数据库，重启不丢；可按 `lookback_days` 只看近期）算已实现回撤，按 `tiers`
   得到系数；`custom_stake_amount` 的单笔风险与 `_confirm_entry` 的总在险上限都乘这个系数。不含持仓浮亏（浮亏由止损与总在险约束）。
@@ -89,7 +93,7 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   - `_news_block(pair, now, is_short)`：利空拦做多、利好拦做空、`@交易所` 拦全部；`news_venue` 为空时取配置里的交易所。
     回测只在设置了事件历史时生效。
   - `_news_trigger`（`bot_loop_start` 调用，在 freqtrade 的 `analyze` 之前）：出现新事件时删掉 freqtrade 记住的
-    `_IStrategy__last_candle_seen_per_pair[pair]`，本轮就会重新分析这个交易对。依赖 freqtrade 2026.10 的这个私有属性，升级 freqtrade 时要复查
+    `_IStrategy__last_candle_seen_per_pair[pair]`，本轮就会重新分析这个交易对。依赖 freqtrade 2026.11 的这个私有属性，升级 freqtrade 时要复查
     （测试 `test_trigger_reanalyzes_affected_pairs` 与 dry-run 实测）。
 - **运行安全（v2.21，外部审计）**：
   - `_confirm_entry` 在计划解析后核对下单价不越过 `cap`（limit 方式还有 `entry`），容差 `stop_adopted_tol`；原因是 freqtrade 实盘的
