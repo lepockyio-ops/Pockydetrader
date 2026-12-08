@@ -1,0 +1,9 @@
+[Unit]
+Description=每天 06:40 UTC 更新美股财报日历（v2.30）
+
+[Timer]
+OnCalendar=*-*-* 06:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

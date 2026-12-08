@@ -105,6 +105,10 @@ class Calendar:
     def status(self, now: datetime) -> SessionState:  # pragma: no cover - 接口
         raise NotImplementedError
 
+    def prev_close(self, now: datetime) -> datetime | None:
+        """最近一次收盘（≤ now，UTC）；没有收盘概念的日历返回 None（v2.31）。"""
+        return None
+
 
 class AlwaysOpen(Calendar):
     """加密货币：全天交易，没有收盘。"""
@@ -143,6 +147,17 @@ class NyseCalendar(Calendar):
         while not self.is_trading_day(n):
             n += timedelta(days=1)
         return n
+
+    def prev_close(self, now: datetime) -> datetime | None:
+        """v2.31：最近一次收盘（≤ now）。休市时段用来算“收盘后缓冲”。"""
+        now = now if now.tzinfo else now.replace(tzinfo=UTC)
+        d = now.astimezone(NY).date()
+        for _ in range(15):
+            h = self.hours(d)
+            if h and h[1] <= now:
+                return h[1]
+            d -= timedelta(days=1)
+        return None
 
     def status(self, now: datetime) -> SessionState:
         now = now if now.tzinfo else now.replace(tzinfo=UTC)

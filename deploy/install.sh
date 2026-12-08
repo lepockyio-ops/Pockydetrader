@@ -168,8 +168,9 @@ install -m 0640 "$SRC/deploy/openclaw/openclaw.s03.json5" "$SRC/deploy/openclaw/
 say "7/8 启用服务与定时器（不启动 freqtrade）"
 if ! fake; then
   systemctl enable s03-freqtrade.service s03-ft-monitor.service s03-ft-gate.service \
-    s03-events.timer s03-heartbeat.timer s03-wake-daily.timer s03-wake-weekly.timer
+    s03-events.timer s03-equity-events.timer s03-heartbeat.timer s03-wake-daily.timer s03-wake-weekly.timer
   systemctl start s03-events.service || echo "（可选，v2.25 起不是必要条件）事件日历首次生成失败：要用官方日历守卫时，在 /etc/s03/events.env 填联系邮箱，再 systemctl start s03-events"
+  systemctl start s03-equity-events.service || echo "（可选）美股财报日历首次生成失败：s03ft status 会显示；只影响美股合约的财报窗口"
   if [[ $WITH_NEWS == 1 ]]; then
     systemctl enable s03-news.timer s03-news-data.timer
     echo "新闻守卫：填好 /etc/s03/blockbeats.env 后运行 systemctl start s03-news.timer s03-news-data.timer；s03ft status 的 news_guard 应为 ok"

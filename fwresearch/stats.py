@@ -511,6 +511,32 @@ def stop_slip_trades(trades: pd.DataFrame, slip: float) -> pd.DataFrame | None:
     return out
 
 
+def cluster_stop_trades(trades: pd.DataFrame, slip: float, window_min: float = 60, min_cluster: int = 3) -> pd.DataFrame | None:
+    """集中止损压力（事后近似，Pockydetrader v2.29，审查中 4 的情景）：多笔持仓在同一段时间里一起止损时，深度被抽走，
+    滑点比平时大。止损类离场中，前后 window_min 分钟内（含自己）有至少 min_cluster 笔止损的，每笔扣 2 × slip × 入场名义价值；
+    其余止损类离场扣 1 × slip（与 stopslip 相同）。需要列 time（平仓时间）、exit_reason、notional、risk；缺列返回 None。
+    窗口、笔数、倍数都是示例值。"""
+    need = {"R", "exit_reason", "notional", "risk", "time"}
+    if not need <= set(trades.columns):
+        return None
+    out = trades.copy()
+    stop = out["exit_reason"].map(is_stop_exit).astype(bool)
+    t = pd.to_datetime(out["time"], utc=True)
+    st = np.sort(t[stop].values.astype("datetime64[ns]").astype("int64"))
+    w = int(window_min * 60 * 1e9)
+    mult = pd.Series(1.0, index=out.index)
+    for i in out.index[stop]:
+        x = np.datetime64(t[i].to_datetime64(), "ns").astype("int64")
+        n = int(np.searchsorted(st, x + w, side="right") - np.searchsorted(st, x - w, side="left"))
+        if n >= min_cluster:
+            mult[i] = 2.0
+    hit = stop & (out["risk"] > 0)
+    out.loc[hit, "R"] = out.loc[hit, "R"] - mult[hit] * slip * out.loc[hit, "notional"] / out.loc[hit, "risk"]
+    out.loc[stop & ~(out["risk"] > 0), "R"] = np.nan
+    out["cluster_stop"] = stop & (mult > 1)
+    return out
+
+
 def stress_check(name: str, state: dict | None, base_n: int) -> dict[str, Any]:
     """一个必需压力方案的判定（v2.7）：没有这个任务 / 任务失败 → 无法判定；基准有交易而压力方案零交易 → 不通过；
     否则期望 R > 0 为通过（示例门槛）。state = {"status": ok|error|…, "trades": DataFrame|None}。"""

@@ -18,6 +18,7 @@ StateDirectory=s03-ft
 Environment=PYTHONUNBUFFERED=1
 # 使用哪个策略由 /etc/s03/ft-config.json 的 "strategy" 决定（v2.23 起默认 MartinLukPullback；空白模板 MyStrategy 仍可用）
 Environment=S03_EVENTS_FILE=/var/lib/s03-events/events.json
+Environment=S03_EQUITY_EVENTS_FILE=/var/lib/s03-events/equity_events.json
 # v2.25：官方日历守卫默认关闭（宏观事件由新闻守卫在快讯确认后拦截）；要恢复“日历前后不开仓、日历不可用拒绝入场”改为 1
 Environment=S03_EVENT_CALENDAR_GUARD=0
 # 新闻事件守卫：文件不存在（未启用 s03-news）时等于关闭；超过 30 分钟未更新时忽略

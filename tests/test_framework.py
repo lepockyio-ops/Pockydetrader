@@ -122,7 +122,8 @@ def test_freqtrade_backtest_asset_class_session(tmp_path):
 
     cfg = json.loads((ROOT / "user_data" / "config-test-okx.json").read_text("utf-8"))
     cls = cfg["fw_asset_classes"]["us_equity"]
-    cls.update({"pairs": ["BTC/USDT:USDT"], "events_required": False, "flat_before_gap": True, "flat_before_gap_min": 30})
+    cls.update({"pairs": ["BTC/USDT:USDT"], "events_required": False, "flat_before_gap": True, "flat_before_gap_min": 30,
+                "closed_entry_risk_scale": None})                 # v2.30：这里检查“休市不开新仓”的旧规则
     (tmp_path / "cfg.json").write_text(json.dumps(cfg), "utf-8")
     cmd = ["freqtrade", "backtesting", "-c", str(tmp_path / "cfg.json"), "--strategy", "SmaCrossExample",
            "--strategy-path", "examples/strategies", "--timerange", "20261005-20261026", "-p", "SOL/USDT:USDT",

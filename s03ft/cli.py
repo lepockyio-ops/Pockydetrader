@@ -35,16 +35,18 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path(os.environ.get("S03FT_HOME") or Path(__file__).resolve().parents[1])
 INBOX = Path(os.environ.get("S03FT_INBOX", "/srv/s03-review/inbox"))
 EVENTS = Path(os.environ.get("S03_EVENTS_FILE", "/var/lib/s03-events/events.json"))
+EQUITY_EVENTS = Path(os.environ.get("S03_EQUITY_EVENTS_FILE", "/var/lib/s03-events/equity_events.json"))   # v2.30
 GATE_URL = os.environ.get("S03_GATE_URL", "http://127.0.0.1:8765")
 GATE_TOKEN_FILE = os.environ.get("S03_GATE_TOKEN_FILE", "/etc/s03/openclaw/gate.token")
 
 UNITS = {"freqtrade": "s03-freqtrade.service", "monitor": "s03-ft-monitor.service", "gate": "s03-ft-gate.service"}
-JOBS = {"events": "s03-events.service", "export": "s03-ft-export.service"}
+JOBS = {"events": "s03-events.service", "export": "s03-ft-export.service", "equity-events": "s03-equity-events.service"}
 SYSTEMCTL, JOURNALCTL, SUDO = "/usr/bin/systemctl", "/usr/bin/journalctl", "/usr/bin/sudo"
 EVENTS_MAX_AGE_H = 72
 
@@ -142,6 +144,24 @@ def events_info(path: Path = EVENTS) -> dict:
             "next_events": [{"time_utc": e["time_utc"], "kind": e["kind"]} for e in upcoming[:6]],
             "changes": [{"type": c["type"], "kind": c["kind"], "time_utc": c["time_utc"],
                          "old_time_utc": c.get("old_time_utc")} for c in d.get("changes", [])]}
+
+
+def equity_events_info(path: Path = EQUITY_EVENTS) -> dict:
+    """v2.30：美股财报日历（monitor/equity_events.py）。过期时美股合约的财报窗口不再生效（events_required=false 时不拦截开仓）。"""
+    if not path.exists():
+        return {"ok": False, "path": str(path), "error": "财报日历文件不存在（美股合约的财报窗口不生效）"}
+    try:
+        d = json.loads(path.read_text("utf-8"))
+        gen = datetime.fromisoformat(str(d["generated_at"]).replace("Z", "+00:00"))
+    except (ValueError, KeyError, TypeError):
+        return {"ok": False, "path": str(path), "error": "财报日历文件无效"}
+    age_h = (datetime.now(timezone.utc) - gen).total_seconds() / 3600
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    upcoming = [e for e in d.get("events", []) if e.get("time_utc", "") >= now]
+    return {"ok": age_h <= EVENTS_MAX_AGE_H, "age_hours": round(age_h, 1), "events": len(d.get("events", [])),
+            "last_attempt_at": d.get("last_attempt_at"), "failed_dates": (d.get("failed_dates") or [])[:10],
+            "next_7d_symbols": len({e["symbol"] for e in upcoming
+                                    if e["time_utc"] <= time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7 * 86400))})}
 
 
 def metrics_info(inbox: Path = INBOX) -> dict:
@@ -345,8 +365,8 @@ def cmd_doctor(a) -> int:
 
 def cmd_status(a) -> int:
     obj = {"ok": True, "strategy": strategy_info(), "services": {k: unit_state(u) for k, u in UNITS.items()},
-           "gate": gate_call("status"), "events": events_info(), "news_guard": news_info(),
-           "metrics": metrics_info(), "alerts_24h": alerts_24h()}
+           "gate": gate_call("status"), "events": events_info(), "equity_events": equity_events_info(),
+           "news_guard": news_info(), "metrics": metrics_info(), "alerts_24h": alerts_24h()}
     obj["ok"] = all(v == "active" for v in obj["services"].values() if not v.startswith("unknown"))
     return emit(obj, True)
 
@@ -381,8 +401,10 @@ def cmd_daily(a) -> int:
     steps = {"services_before": {k: unit_state(u) for k, u in UNITS.items()}}
     steps["events_job"] = run([SUDO, "-n", SYSTEMCTL, "start", JOBS["events"]], timeout=900)["rc"]
     steps["export_job"] = run([SUDO, "-n", SYSTEMCTL, "start", JOBS["export"]], timeout=900)["rc"]
+    steps["equity_events_job"] = run([SUDO, "-n", SYSTEMCTL, "start", JOBS["equity-events"]], timeout=900)["rc"]
     summary = {"ok": True, "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                "strategy": strategy_info(), "steps": steps, "gate": gate_call("status"), "events": events_info(),
+               "equity_events": equity_events_info(),
                "metrics": metrics_info(), "alerts_24h": alerts_24h()}
     problems = [k for k, v in steps["services_before"].items() if v not in ("active",) and not v.startswith("unknown")]
     if steps["events_job"] != 0:
@@ -393,6 +415,8 @@ def cmd_daily(a) -> int:
         problems.append("仍在使用空白策略模板：不会产生任何入场（见 docs/STRATEGY_TEMPLATE.md）")
     if not summary["events"].get("ok"):
         problems.append("事件文件不新鲜或有来源异常")
+    if steps["equity_events_job"] != 0 or not summary["equity_events"].get("ok"):
+        problems.append("美股财报日历更新失败或过期（美股合约的财报窗口可能不生效）")
     summary["problems"] = problems
     summary["ok"] = not problems
     summary["evidence"] = "以上均为程序读取的已核验数据；agent 汇报时不得补充未列出的数字"
@@ -405,6 +429,17 @@ def cmd_events(a) -> int:
 
     args = ["--out", a.out] + (["--history"] if a.history else [])
     return ev_main(args)
+
+
+def cmd_equity_events(a) -> int:
+    """v2.30：生成 / 回填美股财报日历。"""
+    sys.path.insert(0, str(HOME / "monitor"))
+    from equity_events import main as eq_main
+
+    if a.sub == "pit":                                   # v2.31：快照 → 按当时可见的历史（回测用）
+        return eq_main(["--build-pit", a.snapshots, "--out", a.out])
+    args = ["--out", a.out] + (["--since", a.since] if a.since else []) + (["--days", str(a.days)] if a.days else [])
+    return eq_main(args)
 
 
 def cmd_research(a) -> int:
@@ -514,6 +549,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--history", action="store_true")
     p.set_defaults(fn=cmd_events)
+    p = sub.add_parser("equity-events", help="v2.30：美股财报日历（Nasdaq 公开日历，无需 Key）")
+    p.add_argument("sub", choices=["build", "pit"], help="build = 抓取 / 回填；pit = 用每日快照合成按当时可见的历史")
+    p.add_argument("--out", default=os.environ.get("S03_EQUITY_EVENTS_FILE", "user_data/equity_events.json"))
+    p.add_argument("--snapshots", default="/var/lib/s03-events/equity_snapshots", help="pit：快照目录")
+    p.add_argument("--since", default="", help="回填起点（UTC 日期），回测用")
+    p.add_argument("--days", type=int, default=0, help="向后抓多少天（默认 21）")
+    p.set_defaults(fn=cmd_equity_events)
     p = sub.add_parser("research")
     p.add_argument("sub", choices=["plan", "run", "verify", "aggregate", "portfolio", "portfolio-verify", "verdict", "fingerprint", "g0"])
     p.add_argument("args", nargs=argparse.REMAINDER)

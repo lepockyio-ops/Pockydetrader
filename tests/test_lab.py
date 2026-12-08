@@ -68,7 +68,7 @@ def test_required_stress_follows_the_strategy(tmp_path, monkeypatch):
         "from framework_base import FrameworkStrategy\n"
         "class MarketEntry(FrameworkStrategy):\n"
         "    timeframe = '15m'\n"
-        "    research_stress = ('cost2x', 'stopslip')     # 市价入场：不需要 delay1\n"
+        "    research_stress = ('cost2x', 'stopslip', 'clusterstop')     # 市价入场：不需要 delay1\n"
         "    research_stress_waivers = {'delay1': '只用市价单入场，没有排队等待'}\n"
         "    research_stop_slip = 0.003\n", "utf-8")
     (sdir / "NoReason.py").write_text(
@@ -89,16 +89,16 @@ def test_required_stress_follows_the_strategy(tmp_path, monkeypatch):
     monkeypatch.setenv("FW_STRATEGY", "MarketEntry")
     req = matrix.strategy_requirements()
     # v2.20：配置默认 fw_entry.mode = auto，策略可能挂单 → fillthru 必需（没写豁免理由时）
-    assert req["required_stress"] == ["cost2x", "stopslip", "fillthru"] and req["stop_slip"] == 0.003
+    assert req["required_stress"] == ["cost2x", "stopslip", "clusterstop", "fillthru"] and req["stop_slip"] == 0.003
     assert req["stress_waivers"] == {"delay1": "只用市价单入场，没有排队等待"} and req["strategy_file_sha"]
     (sdir / "MarketOnly.py").write_text(
         "from framework_base import FrameworkStrategy\n"
         "class MarketOnly(FrameworkStrategy):\n"
-        "    research_stress = ('cost2x', 'stopslip')\n"
+        "    research_stress = ('cost2x', 'stopslip', 'clusterstop')\n"
         "    research_stress_waivers = {'delay1': '只用市价单入场', 'fillthru': '每个信号都写 fw_entry_mode = taker'}\n", "utf-8")
     monkeypatch.setenv("FW_STRATEGY", "MarketOnly")
     req = matrix.strategy_requirements()
-    assert req["required_stress"] == ["cost2x", "stopslip"] and req["stress_waivers"]["fillthru"].startswith("每个信号")
+    assert req["required_stress"] == ["cost2x", "stopslip", "clusterstop"] and req["stress_waivers"]["fillthru"].startswith("每个信号")
     monkeypatch.setattr(matrix, "live_entry_mode", lambda: "limit")            # v2.21：实盘配置是 limit，研究配置豁免也无效
     assert "fillthru" in matrix.strategy_requirements()["required_stress"]
     monkeypatch.setattr(matrix, "live_entry_mode", lambda: None)
@@ -117,7 +117,7 @@ def test_required_stress_follows_the_strategy(tmp_path, monkeypatch):
         matrix.strategy_requirements()
     monkeypatch.setenv("FW_STRATEGY_PATH", str(ROOT / "examples" / "strategies"))
     monkeypatch.setenv("FW_STRATEGY", "SmaCrossExample")
-    assert matrix.strategy_requirements()["required_stress"] == ["cost2x", "delay1", "stopslip", "fillthru"]   # 框架默认（v2.20：auto 下加 fillthru）
+    assert matrix.strategy_requirements()["required_stress"] == ["cost2x", "delay1", "stopslip", "clusterstop", "fillthru"]   # 框架默认（v2.29 加 clusterstop）
 
 
 REQ = {"strategy": "S", "required_stress": ["cost2x"], "stop_slip": 0.002, "timeframe": "15m",

@@ -27,13 +27,13 @@ def test_configs_default_strategy_and_limits(f):
     assert c["strategy"] == "MartinLukPullback" and c["max_open_trades"] == -1
     assert isinstance(c["stake_amount"], (int, float))                      # freqtrade：持仓数不限时 stake_amount 不能也是 unlimited
     lim = c["fw_limits"]
-    assert all(lim[k] is None for k in F.LIMIT_KEYS if k != "max_positions")  # 没有替你填数值
+    assert all(lim[k] is None for k in F.LIMIT_KEYS if k not in ("max_positions", "max_net_exposure_r"))  # 没有替你填数值
     assert lim["max_positions"] == {"crypto": 5, "us_equity": 5}             # 用户设定（v2.28）
 
 
 @pytest.mark.real_defaults
 def test_no_builtin_defaults():
-    assert all(F.FW_DEFAULTS[k] is None for k in F.LIMIT_KEYS if k != "max_positions")
+    assert all(F.FW_DEFAULTS[k] is None for k in F.LIMIT_KEYS if k not in ("max_positions", "max_net_exposure_r"))
     probs = F.limits_problems(F.FW_DEFAULTS)
     assert len(probs) == 2 and "risk_per_trade" in probs[0] and "max_open_risk" in probs[1]
     with pytest.raises(ValueError):

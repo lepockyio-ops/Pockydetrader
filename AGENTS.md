@@ -53,7 +53,7 @@
 
 **写一个新策略插件**
 
-1. 在 `user_data/strategies/` 新建策略，继承 `FrameworkStrategy`；在 `populate_entry_trend()` 写 `enter_long` / `enter_short` 和 `fw_stop`（绝对止损价：多单在下方、空单在上方）。
+1. 在 `user_data/strategies/` 新建策略，继承 `FrameworkStrategy`；在 `populate_entry_trend()` 写 `enter_long` / `enter_short` 和 `fw_stop`（绝对止损价：多单在下方、空单在上方）；名额不够时的优先级写 `fw_priority`（可选）。
 2. 止损距离不合规时由框架处理，策略不要自己放宽；不要覆盖 `advise_entry`、`custom_stake_amount`、`leverage`、`confirm_trade_entry`、`order_filled`、`custom_stoploss`、`adjust_trade_position`、`custom_exit`、`check_entry_timeout`、`bot_loop_start`、`bot_start` 等框架回调；覆盖 `informative_pairs()` 时合并 `super().informative_pairs()`。
 3. 在 `tests/` 加测试（参考 `tests/test_framework.py`），然后运行 `pytest -q` 和 `s03ft research g0`。
 4. 填 `docs/STRATEGY_TEMPLATE.md`，写明想法 id。改动以补丁或 PR 形式交给用户审阅。

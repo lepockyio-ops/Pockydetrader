@@ -75,6 +75,9 @@ FW_DEFAULTS = {
     # 每个资产类别最多同时持有几笔（含挂着的入场单）。没有归入资产类别的交易对算 crypto；美股永续是 us_equity。
     # 用户设定；配置 fw_limits.max_positions 可改，某一类写 null 表示不限。freqtrade 自己的 max_open_trades 保持 -1（不限）。
     "max_positions": {"crypto": 5, "us_equity": 5},
+    # 同方向净敞口上限（v2.29，审查中 4）：加密货币持仓按各币对 BTC 的 β（30 日日收益）折算，同方向合计风险最多相当于几笔单笔风险。
+    # 例：持有 3 笔 β≈1 的多单后，第 4 笔 β≈1 的多单会让净敞口 ≈ 4 > 3，被拒绝；反方向的单（对冲）不受限。示例值；null 关闭。
+    "max_net_exposure_r": 3.0,
     # 官方事件日历守卫（v2.25 起可选、默认关闭）：宏观事件守卫并入新闻（fw_news.macro_guard：快讯确认了发布时间才拦）。
     # 打开（S03_EVENT_CALENDAR_GUARD=1 或 framework_params）后恢复 v2.24 以前的行为：日历时间前后不开仓，日历不可用时拒绝入场。
     "event_calendar_guard": os.environ.get("S03_EVENT_CALENDAR_GUARD", "0") == "1",
@@ -121,7 +124,7 @@ FW_DEFAULTS = {
 }
 
 # v2.23：用户在 freqtrade 配置里设定的限制（"fw_limits": {...}），优先级高于策略的 framework_params。
-LIMIT_KEYS = ("risk_per_trade", "max_open_risk", "corr_threshold", "max_hold_days", "max_positions")
+LIMIT_KEYS = ("risk_per_trade", "max_open_risk", "corr_threshold", "max_hold_days", "max_positions", "max_net_exposure_r")
 REQUIRED_LIMITS = ("risk_per_trade", "max_open_risk")
 
 
@@ -163,6 +166,9 @@ def limits_problems(fw: dict) -> list[str]:
                    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0)}
             if bad:
                 probs.append(f"max_positions 的值必须是不小于 0 的整数或 null（不限）：{bad}")
+    ne = fw.get("max_net_exposure_r")
+    if ne is not None and (isinstance(ne, bool) or not isinstance(ne, (int, float)) or float(ne) <= 0):
+        probs.append(f"max_net_exposure_r = {ne!r} 无效：正数（单笔风险的倍数），或 null 关闭")
     h = fw.get("max_hold_days")
     if h is not None and (isinstance(h, bool) or not isinstance(h, (int, float)) or float(h) <= 0):
         probs.append(f"max_hold_days = {h!r} 无效：正数天数，或 null 关闭")
@@ -176,7 +182,7 @@ RESEARCH_KEYS = ("stop_min_mode", "research_entry_delay_bars", "better_fill_poli
 # 压力方案（v2.9，外部审查 v2.8 P2-2）：框架要求的最低集合，策略不能去掉；默认集合里其余的方案，去掉要在
 # research_stress_waivers 里写明理由（例如纯市价入场的策略去掉 delay1），理由写进清单和判定报告。
 MIN_RESEARCH_STRESS = ("cost2x", "stopslip")
-DEFAULT_RESEARCH_STRESS = ("cost2x", "delay1", "stopslip")
+DEFAULT_RESEARCH_STRESS = ("cost2x", "delay1", "stopslip", "clusterstop")   # v2.29：clusterstop = 多笔同时止损滑点加倍
 RESEARCH_RUNMODES = ("backtest", "hyperopt")
 # 止损类离场原因：freqtrade 自带的 + 框架的（v2.10）。研究的 stopslip 压力与框架止损保护都按这一份分类。
 ENGINE_STOP_EXITS = ("stop_loss", "stoploss_on_exchange", "trailing_stop_loss", "liquidation")
@@ -383,15 +389,55 @@ class FrameworkStrategy(IStrategy):
             return {}
         return O.load_kill_state(O.kill_state_path(cfg, ks))
 
+    def _fetch_tickers(self, pairs: list[str]) -> dict:
+        """v2.31（审查遗留 2）：一次批量请求取全部持仓的行情，不重试（不走 freqtrade 带重试的 fetch_ticker，也不写它的 tickers 缓存）。
+        交易所不支持批量或请求失败 → 空字典（调用方退回收盘价），主循环最多等一次请求的超时。"""
+        if not pairs:
+            return {}
+        try:
+            api = self.dp._exchange._api
+            if not api.has.get("fetchTickers"):
+                return {}
+            return api.fetch_tickers(list(pairs)) or {}
+        except Exception:                                   # noqa: BLE001
+            return {}
+
+    def _live_prices(self, pairs: list[str]) -> dict:
+        """{pair: (价格, 来源)}：标记价 → 最新成交价（批量行情）→ 最后一根已收盘 K 线的收盘价。"""
+        tks = self._fetch_tickers(pairs)
+        out = {}
+        for pair in pairs:
+            tk = tks.get(pair) or {}
+            px = None
+            for k, src in (("markPrice", "mark"), ("last", "last")):
+                v = tk.get(k)
+                if v:
+                    px = (float(v), src)
+                    break
+            if px is None:
+                df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+                px = (float(df["close"].iloc[-1]), "close") if df is not None and not df.empty else (None, "none")
+            out[pair] = px
+        return out
+
+    def _live_price(self, pair: str) -> tuple[float | None, str]:
+        """实时价格（v2.29，审查中 1；v2.31 改为批量、不重试）。返回 (价格, 来源)。"""
+        return self._live_prices([pair])[pair]
+
     def _equity_with_upnl(self) -> float:
-        """当前权益估计 = freqtrade 的可用资金（余额 + 占用保证金）+ 持仓按最新收盘价计算的浮动盈亏（v2.21）。"""
+        """当前权益估计 = freqtrade 的可用资金（余额 + 占用保证金）+ 持仓浮动盈亏。
+        v2.29：浮亏按实时价（标记价 / 最新价）计算；都取不到时才用最后一根收盘价，并记一次 warning。"""
         eq = float(self.wallets.get_total_stake_amount())
-        for t in Trade.get_trades_proxy(is_open=True):
-            if not t.amount:
+        trades = [t for t in Trade.get_trades_proxy(is_open=True) if t.amount]
+        prices = self._live_prices(sorted({t.pair for t in trades}))
+        for t in trades:
+            px, src = prices[t.pair]
+            if px is None:
                 continue
-            df, _ = self.dp.get_analyzed_dataframe(t.pair, self.timeframe)
-            if df is not None and not df.empty:
-                eq += float(t.calc_profit(float(df["close"].iloc[-1])))
+            if src == "close" and getattr(self, "_kill_px_warned", None) != t.pair:
+                logger.warning("总开关：%s 取不到实时价，按最后一根收盘价估算浮亏（可能滞后一根 K 线）", t.pair)
+                self._kill_px_warned = t.pair
+            eq += float(t.calc_profit(px))
         return eq
 
     def _market(self, pair: str) -> dict | None:
@@ -418,10 +464,25 @@ class FrameworkStrategy(IStrategy):
         problem, events = A.events_status(cls, now)
         if problem and cls["events_required"] and self._runmode() not in RESEARCH_RUNMODES:
             return f"{name}：{problem}"
-        hit = A.event_hit(cls, events, A.symbol_aliases(pair), now)
+        hit = A.event_hit(cls, events, A.event_symbols(pair, cls), now, cal=cals[name])
         if hit:
             return f"{name}：个股事件 {hit[0]} {hit[1].isoformat()}"
         return None
+
+    def session_scale(self, pair: str | None, now: datetime | None = None) -> float:
+        """v2.30：美股等有交易时段的类别，标的休市时新开仓的单笔风险系数（closed_entry_risk_scale，用户设定）；其他情况 1。"""
+        name = self.asset_class(pair)
+        if not name:
+            return 1.0
+        classes, cals, _ = self._classes()
+        now = now or datetime.now(timezone.utc)
+        now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        return A.session_risk_scale(classes[name], cals[name], now)
+
+    def _sizing_dist(self, pair: str | None, dist: float, scale: float) -> float:
+        """v2.31：休市开仓时定仓用的距离 = max(止损距离, closed_gap_floor_pct)。"""
+        name = self.asset_class(pair)
+        return A.sizing_distance(self._classes()[0][name] if name else None, scale, dist)
 
     def _asset_exit(self, pair: str, now: datetime) -> str | None:
         name = self.asset_class(pair)
@@ -434,7 +495,7 @@ class FrameworkStrategy(IStrategy):
             return why
         if cls["flat_before_event"]:
             _, events = A.events_status(cls, now)
-            hit = A.event_hit(cls, events, A.symbol_aliases(pair), now, before_only=True)
+            hit = A.event_hit(cls, events, A.event_symbols(pair, cls), now, before_only=True)
             if hit:
                 return f"fw_equity_event:{hit[0]}"
         return None
@@ -563,9 +624,16 @@ class FrameworkStrategy(IStrategy):
         for c in sides:                                    # v2.13：配置不允许的方向，信号在这里清掉（回测与实盘一致）
             if not self.side_allowed(pair, c == "enter_short"):
                 df[c] = 0
+        vol24 = self._vol24(df, pair)                       # v2.29：过去 24 小时成交额（与 VolumePairList 同一算法）
+        pit = (getattr(self, "config", None) or {}).get("fw_pit_filters")
+        if pit and self._runmode() in RESEARCH_RUNMODES:   # v2.29（审查高 1）：按当时的流动性与上市天数选币
+            keep = self._pit_ok(df, pair, vol24, pit)
+            for c in sides:
+                df.loc[~keep & (df[c] == 1), c] = 0
         m = pd.Series(False, index=df.index)
         for c in sides:
             m |= df[c] == 1
+        self._record_signals(pair, df, m, vol24)          # v2.29（审查低 3）：名额按优先级分配要看到同一时刻的全部信号
         if not m.any():
             return df
         nan = pd.Series(float("nan"), index=df.index)
@@ -580,6 +648,175 @@ class FrameworkStrategy(IStrategy):
                                   for sv, cv, tv, uv, ev, md, nv in zip(stop, cap, df["date"][m], user, ent, mod, nev)]
         return df
 
+    # ---------------------------------------------------------- 选币与名额（v2.29）
+    _signal_reg: dict = {}
+    _pit_start: dict = {}
+
+    def _vol24(self, df: DataFrame, pair: str | None) -> pd.Series:
+        """每根 K 线时点的过去 24 小时成交额，与 freqtrade VolumePairList 的 K 线算法相同：
+        成交量 × 典型价 ×（成交量按张数时）合约面值；交易所给的是计价币成交量时直接用。"""
+        try:
+            from freqtrade.exchange import timeframe_to_seconds
+            n = max(1, round(86400 / timeframe_to_seconds(self.timeframe)))
+            ex = getattr(self.dp, "_exchange", None)
+            if ex is not None and ex.get_option("ohlcv_volume_currency") != "base":
+                qv = df["volume"].astype(float)
+            else:
+                cs = (ex.get_contract_size(pair) or 1.0) if ex is not None and ex.get_option("ohlcv_volume_in_contracts") else 1.0
+                qv = df["volume"].astype(float) * (df["high"] + df["low"] + df["close"]).astype(float) / 3 * float(cs)
+            return qv.rolling(n, min_periods=n).sum()
+        except Exception:                                   # noqa: BLE001
+            return pd.Series(float("nan"), index=df.index)
+
+    def _first_daily(self, pair: str):
+        try:
+            d = self.dp.get_pair_dataframe(pair, "1d")
+            return None if d is None or d.empty else pd.Timestamp(d["date"].iloc[0])
+        except Exception:                                   # noqa: BLE001
+            return None
+
+    def _pit_ok(self, df: DataFrame, pair: str, vol24: pd.Series, pit: dict) -> pd.Series:
+        """回测时按当时的条件选币：过去 24 小时成交额 ≥ min_quote_volume，且已上市 ≥ min_days_listed 天。
+        上市日按本地日线的第一根推断；某个币的日线从全体最早的日期就开始，说明数据下载起点早于它上市前，按“已上市足够久”处理。"""
+        keep = pd.Series(True, index=df.index)
+        mv = pit.get("min_quote_volume")
+        if mv:
+            keep &= vol24.fillna(0) >= float(mv)
+        md = pit.get("min_days_listed")
+        if md:
+            first = self._first_daily(pair)
+            if "global" not in FrameworkStrategy._pit_start:
+                firsts = [f for f in (self._first_daily(p) for p in self.dp.current_whitelist()) if f is not None]
+                FrameworkStrategy._pit_start["global"] = min(firsts) if firsts else None
+            g = FrameworkStrategy._pit_start["global"]
+            if first is not None and (g is None or first > g + pd.Timedelta(days=1)):
+                keep &= pd.to_datetime(df["date"], utc=True) >= first + pd.Timedelta(days=float(md))
+        return keep
+
+    def _record_signals(self, pair: str | None, df: DataFrame, m: pd.Series, vol24: pd.Series) -> None:
+        """登记信号：{交易对: {信号时间戳: (优先级, 24 小时成交额, 做空, 收盘价, 计划止损)}}。优先级 = 策略的 fw_priority 列（越大越优先，没写为 0）。"""
+        if not pair:
+            return
+        if not m.any():
+            FrameworkStrategy._signal_reg[pair] = {}
+            return
+        pr = (df["fw_priority"] if "fw_priority" in df else pd.Series(0.0, index=df.index))[m].fillna(0).astype(float)
+        ts = [int(pd.Timestamp(x).timestamp()) for x in df["date"][m]]
+        short = (df["enter_short"] == 1)[m] if "enter_short" in df else pd.Series(False, index=df.index)[m]
+        stop = (df["fw_stop"] if "fw_stop" in df else pd.Series(float("nan"), index=df.index))[m].astype(float)
+        # v2.31（审查遗留 3）：同时登记方向、收盘价与计划止损，名额分配前先排除注定被拒的信号
+        rows = dict(zip(ts, zip(pr.tolist(), vol24[m].fillna(0).astype(float).tolist(), short.astype(bool).tolist(),
+                                df["close"][m].astype(float).tolist(), stop.tolist())))
+        if self._runmode() not in RESEARCH_RUNMODES:
+            rows = dict(list(rows.items())[-50:])
+        FrameworkStrategy._signal_reg[pair] = rows
+
+    def _signal_viable(self, pair: str, o: tuple, now: datetime | None) -> bool:
+        """v2.31（审查遗留 3）：优先级更高的信号是否可能真的入场。只做与仓位无关的检查：方向、计划止损护栏、
+        资产类别（时段、个股事件）、新闻守卫。注定被拒的信号不占名额。净敞口、相关性等依赖仓位的检查仍按原样（会占名额）。"""
+        if len(o) < 5:
+            return True
+        short, close, stop = bool(o[2]), o[3], o[4]
+        if not self.side_allowed(pair, short):
+            return False
+        if close and stop == stop and guarded_stop(float(close), float(stop), self.fw_for(pair), short) is None:
+            return False
+        if now is None:
+            return True
+        now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        try:
+            return not (self._asset_block(pair, now) or self._news_block(pair, now, short))
+        except Exception:                                   # noqa: BLE001  检查本身出错：按可能入场处理（偏保守，留名额）
+            return True
+
+    def _priority_reason(self, pair: str, plan: dict | None, open_trades, now: datetime | None = None) -> str | None:
+        """同一根 K 线上同一类别的信号多于剩余名额时，名额按（策略优先级, 当时 24 小时成交额, 交易对名）分配；
+        排在后面的信号拒绝入场，名额留给排在前面的（回测与实盘同一规则，与交易对的处理顺序无关）。"""
+        cls = self.position_class(pair)
+        cap = (self.fw.get("max_positions") or {}).get(cls)
+        if cap is None or not plan:
+            return None
+        t = int(plan.get("t") or 0)
+        mine = FrameworkStrategy._signal_reg.get(pair, {}).get(t)
+        if mine is None:
+            return None
+        busy = {tr.pair for tr in open_trades}
+        remaining = int(cap) - sum(1 for tr in open_trades if tr.pair != pair and self.position_class(tr.pair) == cls)
+        live = None
+        if self._runmode() not in RESEARCH_RUNMODES:
+            try:
+                live = set(self.dp.current_whitelist())
+            except Exception:                               # noqa: BLE001
+                live = None
+        better = []
+        for p, rows in FrameworkStrategy._signal_reg.items():
+            o = rows.get(t)
+            if p == pair or o is None or p in busy or (live is not None and p not in live) or self.position_class(p) != cls:
+                continue
+            if ((o[0], o[1]) > (mine[0], mine[1]) or ((o[0], o[1]) == (mine[0], mine[1]) and p < pair)) \
+                    and self._signal_viable(p, o, now):
+                better.append(p)
+        if len(better) >= remaining:
+            return f"同一时刻 {cls} 有 {len(better)} 个优先级更高的信号，剩余名额 {remaining}（例如 {', '.join(sorted(better)[:3])}）"
+        return None
+
+    # ---------------------------------------------------------- 同方向净敞口（v2.29，审查中 4）
+    def _daily_returns(self, pair: str, now: datetime | None, n: int = 31) -> pd.Series | None:
+        """最近 n 根已收盘日线的日收益。回测时 freqtrade 的 dp 返回全部历史，这里只取当时已经收盘的日线（防前视）。"""
+        try:
+            df = self.dp.get_pair_dataframe(pair, "1d")
+        except Exception:                                   # noqa: BLE001
+            return None
+        if df is None or df.empty:
+            return None
+        if now is not None and self._runmode() in RESEARCH_RUNMODES:
+            df = df[pd.to_datetime(df["date"], utc=True) < _utc(now).floor("D")]
+        if len(df) <= n:
+            return None
+        return df.set_index("date")["close"].iloc[-n:].pct_change()
+
+    def _btc_pair(self, pair: str) -> str:
+        return "BTC/" + pair.split("/", 1)[1] if "/" in pair else pair
+
+    def _beta(self, pair: str, now: datetime | None) -> float:
+        """对 BTC 的 β（30 日日收益）。BTC 自己为 1；数据不足时按 1；结果限制在 0–3。"""
+        btc = self._btc_pair(pair)
+        if N.coin_of(pair) == "BTC":
+            return 1.0
+        cache = getattr(self, "_beta_cache", {})
+        key = (pair, _utc(now).floor("D") if now is not None else None)
+        if key in cache:
+            return cache[key]
+        r, b = self._daily_returns(pair, now), self._daily_returns(btc, now)
+        beta = 1.0
+        if r is not None and b is not None:
+            j = pd.concat([r, b], axis=1).dropna()
+            if len(j) >= 10 and j.iloc[:, 1].var() > 0:
+                beta = float(min(3.0, max(0.0, j.iloc[:, 0].cov(j.iloc[:, 1]) / j.iloc[:, 1].var())))
+        cache[key] = beta
+        self._beta_cache = cache
+        return beta
+
+    def _net_exposure_reason(self, pair: str, short: bool, new_risk: float, equity: float, open_trades,
+                             now: datetime | None) -> str | None:
+        """加密货币同方向净敞口：Σ 方向 × β × 风险 ÷ 单笔风险金额。新单让净敞口的绝对值超过上限、且比原来更大时拒绝；
+        对冲方向（让净敞口变小）不受限。美股永续不计入（对 BTC 的 β 没有意义，另有持仓数上限）。"""
+        fw = self.fw_for(pair)
+        cap = fw.get("max_net_exposure_r")
+        if cap is None or self.position_class(pair) != "crypto" or not equity:
+            return None
+        unit = equity * float(fw["risk_per_trade"]) * self.risk_scale(now)[0]
+        if unit <= 0:
+            return None
+        rows = self._risk_by_trade([t for t in open_trades if t.pair != pair and self.position_class(t.pair) == "crypto"])
+        if rows is None:
+            return "已有持仓缺少止损信息，算不出净敞口"
+        net = sum((-1 if getattr(t, "is_short", False) else 1) * self._beta(t.pair, now) * r / unit for t, r in rows)
+        after = net + (-1 if short else 1) * self._beta(pair, now) * new_risk / unit
+        if abs(after) > float(cap) + 1e-9 and abs(after) > abs(net) + 1e-12:
+            return f"同方向净敞口 {after:+.2f} 笔单笔风险（按 β 折算）超过上限 {float(cap):g}"
+        return None
+
     def _plan_stop(self, entry_tag, rate: float, is_short: bool = False, pair: str | None = None) -> float | None:
         """按下单价检查计划止损：返回合规的止损价，或 None（不入场）。pair 决定用哪个资产类别的参数（v2.14）。"""
         plan = decode_plan(entry_tag)
@@ -587,9 +824,36 @@ class FrameworkStrategy(IStrategy):
             return None
         return guarded_stop(float(rate), plan["stop"], self.fw_for(pair), is_short)
 
-    def _mm(self, pair: str) -> float:
+    _mm_warned: set = set()
+
+    def _mm(self, pair: str, notional: float | None = None) -> float:
+        """维持保证金率（v2.29，审查中 5）：有名义价值时先查交易所的真实分档（freqtrade get_maintenance_ratio_and_amt；
+        回测读缓存的分档文件）；查不到时用 maint_margin_est 估计值。只用分档的保证金率、不减速算扣除额（偏保守：强平价算得更近）。"""
         m = self.fw["maint_margin_est"]
-        return m.get(pair.split("/")[0], m["_default"])
+        est = m.get(pair.split("/")[0], m["_default"])
+        if notional and notional > 0:
+            try:
+                mmr, _ = self.dp._exchange.get_maintenance_ratio_and_amt(pair, float(notional))
+                if mmr is not None and float(mmr) > 0:
+                    return float(mmr)
+            except Exception:                               # noqa: BLE001  没有分档数据：用估计值
+                pass
+            if pair not in FrameworkStrategy._mm_warned:
+                FrameworkStrategy._mm_warned.add(pair)
+                logger.warning("%s 取不到交易所维持保证金分档，按估计值 %.2f%% 计算杠杆", pair, est * 100)
+        return est
+
+    def _notional_estimate(self, pair: str, rate: float, stop: float, short: bool,
+                           now: datetime | None = None) -> float | None:
+        """按单笔风险估算的名义价值（与杠杆无关），用来查维持保证金分档。"""
+        try:
+            fw = dict(self.fw_for(pair))
+            ss = self.session_scale(pair, now)
+            fw["risk_per_trade"] = float(fw["risk_per_trade"]) * self.risk_scale(now)[0] * ss
+            return stake_for(self.wallets.get_total_stake_amount(),
+                             self._sizing_dist(pair, stop_distance(rate, stop, short), ss), 1.0, fw)
+        except Exception:                                   # noqa: BLE001
+            return None
 
     # ---------------------------------------------------------- 事件日历（有效性校验，出问题就拒绝入场）
     _events_cache: tuple = (None, None)
@@ -694,7 +958,17 @@ class FrameworkStrategy(IStrategy):
         pen = float(self.fw.get("research_limit_penetration_pct") or 0)
         if pen and mode != "taker" and self._runmode() in RESEARCH_RUNMODES:
             px = E.research_penetration(px, side, pen)
-        return px
+        return self._round_price(pair, px, "down" if side != "short" else "up")   # v2.29（审查低 1）：取整到安全一侧
+
+    def _round_price(self, pair: str, px: float, how: str = "nearest") -> float:
+        """按交易所最小价格单位取整：down / up / nearest（nearest 与 freqtrade 下单时的取整方式相同）。取不到精度时原样返回。"""
+        try:
+            from ccxt import ROUND, ROUND_DOWN, ROUND_UP
+            mode = {"down": ROUND_DOWN, "up": ROUND_UP}.get(how, ROUND)
+            r = self.dp._exchange.price_to_precision(pair, float(px), rounding_mode=mode)
+            return float(r) if r else px
+        except Exception:                                   # noqa: BLE001
+            return px
 
     def leverage(self, pair, current_time, current_rate, proposed_leverage, max_leverage, entry_tag, side,
                  **kwargs) -> float:
@@ -703,7 +977,8 @@ class FrameworkStrategy(IStrategy):
             stop = self._plan_stop(entry_tag, current_rate, short, pair)
             if stop is None:
                 return 1.0
-            return float(isolated_leverage(stop_distance(current_rate, stop, short), max_leverage, self._mm(pair), self.fw_for(pair)))
+            mm = self._mm(pair, self._notional_estimate(pair, current_rate, stop, short, current_time))
+            return float(isolated_leverage(stop_distance(current_rate, stop, short), max_leverage, mm, self.fw_for(pair)))
         except Exception:
             logger.exception("杠杆计算出错，按 1 倍处理：%s", pair)
             return 1.0
@@ -711,17 +986,34 @@ class FrameworkStrategy(IStrategy):
     def scaling_settings(self) -> dict:
         return O.scale_settings(self.risk_scaling, (getattr(self, "config", None) or {}).get("fw_risk_scaling"))
 
+    def _closed_trades_key(self) -> tuple:
+        """已平仓交易的数量（廉价）：回测直接看内存列表，实盘查一次计数。数量不变就不重新读全部交易。"""
+        if self._runmode() in RESEARCH_RUNMODES:
+            from freqtrade.persistence import LocalTrade
+            return ("bt", len(getattr(LocalTrade, "bt_trades", []) or []))
+        try:
+            from sqlalchemy import func, select
+            return ("db", int(Trade.session.scalar(select(func.count(Trade.id)).filter(Trade.is_open.is_(False))) or 0))
+        except Exception:                                   # noqa: BLE001  测试替身等：退回每次重算
+            return ("na", time.monotonic())
+
     def risk_scale(self, now: datetime | None = None) -> tuple[float, float]:
-        """（缩放系数, 当前已实现回撤 %）。弹性风险关闭时 (1.0, 0.0)。按已平仓交易的盈亏曲线计算，重启后不丢（来自数据库）。"""
+        """（缩放系数, 当前已实现回撤 %）。弹性风险关闭时 (1.0, 0.0)。按已平仓交易的盈亏曲线计算，重启后不丢（来自数据库）。
+        v2.29（审查低 2）：已平仓交易的累计盈亏与最高点按“平仓笔数”缓存，只在有新的平仓时重读；回撤用当前权益即时算出。"""
         rs = self.scaling_settings()
         if not rs["enabled"]:
             return 1.0, 0.0
-        closed = Trade.get_trades_proxy(is_open=False)
-        if rs["lookback_days"] and now is not None:
-            cut = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) - timedelta(days=float(rs["lookback_days"]))
-            closed = [t for t in closed if t.close_date_utc and t.close_date_utc >= cut]
-        dd = O.realized_drawdown_pct([(t.close_date_utc, t.close_profit_abs) for t in closed if t.close_date_utc],
-                                     float(self.wallets.get_total_stake_amount()))
+        day = (now.date() if now is not None else None) if rs["lookback_days"] else None
+        key = (self._closed_trades_key(), day, json.dumps(rs, sort_keys=True, default=str))
+        cache = getattr(self, "_rs_stats", None)
+        if not cache or cache[0] != key:
+            closed = Trade.get_trades_proxy(is_open=False)
+            if rs["lookback_days"] and now is not None:
+                cut = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)) - timedelta(days=float(rs["lookback_days"]))
+                closed = [t for t in closed if t.close_date_utc and t.close_date_utc >= cut]
+            rows = sorted(((t.close_date_utc, t.close_profit_abs) for t in closed if t.close_date_utc), key=lambda x: x[0])
+            self._rs_stats = cache = (key, O.pnl_stats(p for _, p in rows))
+        dd = O.drawdown_from_stats(*cache[1], float(self.wallets.get_total_stake_amount()))
         f = O.scale_factor(dd, rs)
         if f != getattr(self, "_last_scale", 1.0):
             logger.warning("弹性风险：已实现回撤 %.2f%%（上限 %s%%），单笔与总在险风险按 %.2f 倍执行", dd, rs["max_dd_pct"], f)
@@ -738,8 +1030,10 @@ class FrameworkStrategy(IStrategy):
             if stop is None:
                 return 0                                                   # 没有计划或止损不合规：不入场
             fw = dict(self.fw_for(pair))
-            fw["risk_per_trade"] = float(fw["risk_per_trade"]) * self.risk_scale(current_time)[0]   # v2.24：弹性风险
-            stake = stake_for(self.wallets.get_total_stake_amount(), stop_distance(current_rate, stop, short), leverage, fw)
+            ss = self.session_scale(pair, current_time)                                        # v2.30：标的休市时降低
+            fw["risk_per_trade"] = float(fw["risk_per_trade"]) * self.risk_scale(current_time)[0] * ss   # v2.24：弹性风险
+            dist = self._sizing_dist(pair, stop_distance(current_rate, stop, short), ss)        # v2.31：休市按跳空下限
+            stake = stake_for(self.wallets.get_total_stake_amount(), dist, leverage, fw)
             if min_stake and stake < min_stake:
                 return 0
             return min(stake, max_stake)
@@ -918,6 +1212,7 @@ class FrameworkStrategy(IStrategy):
         # v2.21（审计 H2）：freqtrade 实盘会把 custom_entry_price 夹到对手价 ± custom_price_max_distance_ratio 以内（回测不夹），
         # 夹过的价格可能越过计划的入场价上限 / 下限。下单价越过计划边界 → 拒绝（回测里执行同一段，不产生行为分叉）。
         tol = self.fw["stop_adopted_tol"]
+        rate = self._round_price(pair, rate)                # v2.29（审查低 1）：按 freqtrade 下单时实际取整后的价格核对
         bounds = [plan.get("cap")] if plan else []
         if plan and emode == "limit":
             bounds.append(plan.get("entry"))
@@ -958,9 +1253,13 @@ class FrameworkStrategy(IStrategy):
         if guard:
             logger.info("框架止损保护：%s，拒绝新开仓：%s", guard, pair)
             return False
-        mp = self._max_positions_reason(pair, open_trades)
+        mp = self._max_positions_reason(pair, open_trades) or self._priority_reason(pair, plan, open_trades, current_time)
         if mp:
             logger.info("持仓数上限：%s，拒绝入场：%s", mp, pair)
+            return False
+        ne = self._net_exposure_reason(pair, short, new_risk, equity, open_trades, current_time)
+        if ne:
+            logger.info("%s，拒绝入场：%s", ne, pair)
             return False
         open_risk = self._open_risk(open_trades)
         if open_risk is None:
@@ -969,7 +1268,7 @@ class FrameworkStrategy(IStrategy):
         if open_risk + new_risk > equity * self.fw["max_open_risk"] * self.risk_scale(current_time)[0] * 1.0001:
             return False
         others = [t for t in open_trades if t.pair != pair]
-        if others and not self._corr_ok(pair, others, short):
+        if others and not self._corr_ok(pair, others, short, current_time):
             return False
         return True
 
@@ -1023,7 +1322,12 @@ class FrameworkStrategy(IStrategy):
           价格用下单价 open_rate_requested。freqtrade 新建交易时 amount = 0，挂单期间不会更新它；
           v2.6 乘的是 trade.amount，挂单风险实际按 0 计算（外部审查 v2.6 P1-1）。
         任何一笔既没有绑定止损、也读不出计划（或已判为无效、正在离场）时返回 None：信息缺失时不再新增风险。"""
-        total = 0.0
+        rows = self._risk_by_trade(open_trades)
+        return None if rows is None else sum(r for _, r in rows)
+
+    def _risk_by_trade(self, open_trades) -> list | None:
+        """每笔未平交易（含挂单）的止损风险 [(交易, 风险金额)]；任何一笔信息缺失返回 None（口径见 _open_risk）。"""
+        out = []
         for t in open_trades:
             in_flight = self._entry_in_flight(t)
             sp = t.get_custom_data("stop_px")
@@ -1044,8 +1348,8 @@ class FrameworkStrategy(IStrategy):
                 qty, px = float(t.amount), float(t.open_rate)
             if qty <= 0:
                 return None                                 # 读不出数量：不能证明风险为 0
-            total += max(0.0, stop_distance(px, float(sp), bool(getattr(t, "is_short", False))) * px * qty)
-        return total
+            out.append((t, max(0.0, stop_distance(px, float(sp), bool(getattr(t, "is_short", False))) * px * qty)))
+        return out
 
     def check_entry_timeout(self, pair, trade, order, current_time, **kwargs) -> bool:
         """入场单一旦部分成交，就请求撤掉剩余部分（v2.7，外部审查 v2.6 P0）。
@@ -1056,6 +1360,10 @@ class FrameworkStrategy(IStrategy):
         注意（v2.9，外部审查 v2.8 P1-1）：订单超过 unfilledtimeout（v2.20 起模板是 60 分钟的硬上限）后，freqtrade 直接按超时处理、
         不再调用本回调，所以撤单失败的监测与告警不能放在这里——在 bot_loop_start 里做（每轮都调用）。"""
         try:
+            if self._kill_state().get("killed"):               # v2.29（审查中 1）：总开关触发后撤掉一切入场挂单
+                trade.set_custom_data("entry_cancel_reason", "fw_kill")
+                logger.warning("总开关已触发：撤掉 %s 的入场挂单", pair)
+                return True
             filled = float(getattr(order, "filled", 0) or 0)
             if filled > 0 and getattr(order, "status", "open") == "open":
                 logger.warning("%s 入场单部分成交 %s：撤掉剩余部分，已成交部分立即挂止损", pair, filled)
@@ -1168,7 +1476,8 @@ class FrameworkStrategy(IStrategy):
             pairs = self.dp.current_whitelist()
         except Exception:
             return []
-        return [(p, "1d") for p in pairs]
+        btc = {self._btc_pair(p) for p in pairs}            # v2.29：净敞口按 β 折算需要 BTC 日线
+        return [(p, "1d") for p in dict.fromkeys([*pairs, *sorted(btc)])]
 
     def position_class(self, pair: str) -> str:
         """持仓数上限按哪个类别计：资产类别名；没有归类的是 crypto。"""
@@ -1183,7 +1492,7 @@ class FrameworkStrategy(IStrategy):
         n = sum(1 for t in open_trades if t.pair != pair and self.position_class(t.pair) == cls)
         return f"{cls} 已有 {n} 笔持仓或挂单（上限 {cap}）" if n >= int(cap) else None
 
-    def _corr_ok(self, pair: str, others, is_short: bool = False) -> bool:
+    def _corr_ok(self, pair: str, others, is_short: bool = False, now: datetime | None = None) -> bool:
         """与已持仓或挂单是不是同一笔风险（30 日日收益相关系数）：同方向时相关系数 > corr_threshold 拒绝；
         反方向时相关系数 < −corr_threshold 拒绝（例如做空 A、做多与 A 强负相关的 B，等于同向下注；v2.13）。
         反方向且强正相关（对冲）不拒绝，但总在险风险仍按两笔相加计算（偏保守）。
@@ -1191,14 +1500,14 @@ class FrameworkStrategy(IStrategy):
         v2.23：corr_threshold 默认关闭（None），设定了才检查。"""
         if self.fw_for(pair).get("corr_threshold") is None:
             return True
-        closes = {}
+        rets = {}
         for p in [pair] + [t.pair for t in others]:
-            df = self.dp.get_pair_dataframe(p, "1d")
-            if df is None or len(df) <= 31:
+            r = self._daily_returns(p, now)                 # v2.29：回测里只用当时已收盘的日线（以前取的是全部数据的最后 31 天）
+            if r is None:
                 logger.info("相关性检查缺少 %s 的日线，拒绝入场：%s", p, pair)
                 return False
-            closes[p] = df.set_index("date")["close"].iloc[-31:]
-        rets = pd.DataFrame(closes).pct_change()
+            rets[p] = r
+        rets = pd.DataFrame(rets)
         for t in others:
             c = rets[pair].corr(rets[t.pair])
             same = bool(getattr(t, "is_short", False)) == bool(is_short)
@@ -1245,6 +1554,11 @@ class FrameworkStrategy(IStrategy):
                 equity = self.wallets.get_total_stake_amount() if getattr(self, "wallets", None) else None
                 if not reason and equity and fw.get("risk_per_trade") and trade.amount * abs(fill - stop) > equity * fw["risk_per_trade"] * 1.05:
                     reason = "risk_over_budget"
+                if not reason:                              # v2.29（审查中 5）：按实际名义价值的维持保证金分档复核强平距离
+                    mm = self._mm(trade.pair, float(trade.amount) * fill)
+                    lev_ok = isolated_leverage(stop_distance(fill, stop, short), 1e9, mm, fw)
+                    if float(getattr(trade, "leverage", 1.0) or 1.0) > lev_ok + 1e-9:
+                        reason = "liq_too_close"
         if reason:
             trade.set_custom_data("fw_invalid", reason)
             logger.error("交易 %s 的止损无法绑定（%s）：将立即离场", trade.pair, reason)
@@ -1267,6 +1581,9 @@ class FrameworkStrategy(IStrategy):
                                                         ensure_ascii=False, sort_keys=True, default=str))
             f, dd = self.risk_scale(datetime.now(timezone.utc))      # v2.24：这一笔开仓时的弹性风险系数
             trade.set_custom_data("fw_risk_scale", json.dumps({"factor": f, "realized_dd_pct": round(dd, 3)}))
+            ss = self.session_scale(trade.pair, getattr(trade, "open_date_utc", None))
+            if ss != 1.0:                                   # v2.30：标的休市时开的仓
+                trade.set_custom_data("fw_session_scale", ss)
             if plan.get("news"):                            # v2.22：新闻单记下触发它的事件（复盘延迟、归属方式、来源）
                 now = datetime.now(timezone.utc)
                 ev = next((e for e in self.news_events(now) if e.get("id") == plan["news"]), {"id": plan["news"]})

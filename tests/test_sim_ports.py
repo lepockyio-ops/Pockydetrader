@@ -132,7 +132,7 @@ FIXED = {"okx": [f"{x}/USDT:USDT" for x in ("BTC", "ETH", "SOL", "BNB", "HYPE", 
 
 @pytest.mark.parametrize("e,timerange", [("okx", "20261001-20261120"), ("hyperliquid", None)])
 def test_sim_backtest_real_freqtrade(tmp_path, e, timerange):
-    """真实 freqtrade 回测：加密货币与美股永续都能跑；美股永续的入场都在 NYSE 时段缓冲内。需要本地数据（s03ft sim data）。
+    """真实 freqtrade 回测：加密货币与美股永续都能跑；美股永续在 NYSE 交易时段内的入场都在开盘 / 收盘缓冲之外（v2.30：休市时也可入场）。需要本地数据（s03ft sim data）。
     Hyperliquid 只有最近约 5000 根 15m K 线，窗口随时间后移：区间按本地数据的起点算（v2.16）。日线需要 50 天以上（--prepend）。
     v2.18：配置是全市场动态列表，股票不再逐个声明——这里用固定的 10 个交易对（回测不支持动态列表，s03ft sim 也是这样换的），
     股票合约靠 auto_tradfi 按交易所元数据自动归到 us_equity，所以时段检查同时验证了自动归类。"""
@@ -157,7 +157,12 @@ def test_sim_backtest_real_freqtrade(tmp_path, e, timerange):
     stock = t[t["pair"].str.split("/").str[0].str.split("-").str[-1].isin(STOCK)]
     assert len(stock) > 0 and len(t) > len(stock)
     cal = NyseCalendar()
+    closed = 0
     for d in stock["open_date"]:
         st = cal.status(pd.Timestamp(d).to_pydatetime())
-        assert st.is_open and st.minutes_since_open >= 15 and st.minutes_to_close > 15, d
+        if not st.is_open:                     # v2.30：配置 closed_entry_risk_scale = 0.5，休市也可开仓（单笔风险减半）
+            closed += 1
+            continue
+        assert st.minutes_since_open >= 15 and st.minutes_to_close > 15, d
+    assert closed > 0, "配置允许休市开仓（风险减半），但回测里没有一笔休市入场"
     assert t["enter_tag"].str.startswith("fw|").all()

@@ -214,3 +214,18 @@ def scale_factor(dd_pct: float, settings: dict) -> float:
         if dd_pct >= float(frac) * float(settings["max_dd_pct"]) - 1e-12:
             f = float(fac)
     return f
+
+
+def pnl_stats(pnls) -> tuple[float, float]:
+    """按平仓时间排好的已实现盈亏 → (合计, 最高累计值 ≥ 0)。弹性风险的增量计算用（v2.29，审查低 2）。"""
+    total = peak = 0.0
+    for p in pnls:
+        total += float(p or 0)
+        peak = max(peak, total)
+    return total, peak
+
+
+def drawdown_from_stats(total: float, peak: float, equity_now: float) -> float:
+    """与 realized_drawdown_pct 相同的结果：起点 = 当前权益 − 合计，最高点 = 起点 + 最高累计值。"""
+    top = equity_now - total + peak
+    return max(0.0, (peak - total) / top * 100) if top > 0 and equity_now > 0 else 0.0

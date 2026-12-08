@@ -11,7 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "user_data" / "strategies"))
 TEST_LIMITS = {"risk_per_trade": 0.005, "max_open_risk": 0.015, "corr_threshold": 0.8, "max_hold_days": 30,
-               "max_positions": {"crypto": None, "us_equity": None}}       # 原有护栏测试不受持仓数上限影响
+               "max_positions": {"crypto": None, "us_equity": None},       # 原有护栏测试不受持仓数上限与净敞口影响
+               "max_net_exposure_r": None}
 LIMITS_FILE = ROOT / "tests" / "limits-test.json"
 
 
@@ -21,6 +22,7 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def _test_limits(request, monkeypatch):
+    monkeypatch.delenv("S03_EQUITY_EVENTS_FILE", raising=False)    # v2.30：个股事件文件只用测试里显式给的
     if request.node.get_closest_marker("real_defaults"):
         yield
         return

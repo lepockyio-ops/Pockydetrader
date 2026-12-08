@@ -67,6 +67,37 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   `category = "macro"`、`bias = "neutral"`。BlockBeats / Odaily 写进 `news_blocks.json`（`build_blocks`），EQN 写进 `news_events.json`。
   `fw_news.guard` 先查 `in_macro_window`（收到之前不算知道），命中拦全部方向。官方日历 `_calendar` 在 `event_calendar_guard = False`
   （默认）时直接放行、不返回时间。
+- **按审查修复（v2.31）**：
+  - `fw_assets.entry_block`：休市可开仓时，`next_open − now` 小于 `entry_after_open_min` → “开盘前缓冲”；
+    `now − cal.prev_close(now)` 小于 `entry_before_close_min` → “收盘后缓冲”（`NyseCalendar.prev_close` 新增）。
+  - `event_end` / `event_hit(..., cal=)`：休市时段的事件，截止时间 = max(t + event_after_min, 下次开盘 + entry_after_open_min)。
+    事件可带 `first_seen` / `dropped_after`（快照历史），只在当时可见的时段生效。
+  - `sizing_distance` / `_sizing_dist`：休市开仓定仓用 max(止损距离, `closed_gap_floor_pct`)；杠杆仍按真实止损距离。
+  - `monitor/equity_events.py`：`critical()`（近 3 个交易日失败或失败 > 5 天）才退出 1 并保留上一版 `generated_at`，
+    另记 `last_attempt_at`、`failed_dates`、`fetched_from/until`；事件带 `first_seen`；`--snapshot-dir` 每日快照；
+    `--build-pit` 合成历史（`s03ft equity-events pit`）。研究提示 `equity_events_notes(path, timerange)` 检查覆盖起点。
+  - `_live_prices`：总开关一次 `exchange._api.fetch_tickers(持仓)`，不重试、不写 freqtrade 的 tickers 缓存，失败用收盘价。
+  - `_record_signals` 另登记（做空, 收盘价, 计划止损）；`_priority_reason(..., now)` 统计更高优先级信号前先用
+    `_signal_viable`（方向、止损护栏、资产类别、新闻守卫）排除注定被拒的信号。
+- **美股合约休市开仓与财报日历（v2.30）**：
+  - `fw_assets.CLASS_DEFAULTS` 加 `closed_entry_risk_scale`（None = 休市拒绝；0 < x ≤ 1 = 休市可开）和 `event_aliases`；
+    `parse_classes` 校验取值，并拒绝与 `flat_before_close_min` / `flat_before_gap` 同时使用。
+  - `entry_block` 在休市且设了系数时不拦；`session_risk_scale` 给出系数；`FrameworkStrategy.session_scale(pair, now)` 乘进
+    `custom_stake_amount` 与 `_notional_estimate`（按 K 线时间，回测无前视）；`_bind_stop` 记 `fw_session_scale`。
+  - 个股事件按 `event_symbols(pair, cls)` 匹配：`symbol_aliases` + 去符号（`norm_symbol`，BRK.B → BRKB）+ `event_aliases`。
+  - `events_status`：`events_file` 为空时读 `S03_EQUITY_EVENTS_FILE`。文件由 `monitor/equity_events.py` 生成（Nasdaq
+    `api.nasdaq.com/api/calendar/earnings?date=`，失败日期保留上一版），部署为 `s03-equity-events.timer`（06:40 UTC），
+    `s03ft status` / `daily` 报告 `equity_events`，研究结果写 `equity_notes`。
+- **审查修复（v2.29）**：
+  - `_live_price`：标记价 → 最新价 → 收盘价；`_equity_with_upnl` 与总开关用它；`check_entry_timeout` 在总开关触发后撤入场挂单。
+  - `_mm(pair, notional)`：`dp._exchange.get_maintenance_ratio_and_amt`，失败用 `maint_margin_est`；`leverage()` 先用 `_notional_estimate` 估名义价值；
+    `_bind_stop` 按实际名义价值复核，杠杆超过允许值记 `liq_too_close`。
+  - `_round_price`：`custom_entry_price` 取整到安全一侧，`_confirm_entry` 按 freqtrade 下单时的取整方式核对。
+  - `risk_scale`：按 `_closed_trades_key()`（平仓笔数）缓存 `O.pnl_stats`，回撤由 `O.drawdown_from_stats` 用当前权益算出。
+  - `advise_entry`：计算 `_vol24`（与 VolumePairList 同一算法）；研究模式下有 `fw_pit_filters` 时用 `_pit_ok` 屏蔽当时不满足条件的信号；
+    `_record_signals` 登记信号（优先级、成交额），`_priority_reason` 在剩余名额不足时把名额留给排在前面的信号。
+  - `_net_exposure_reason`：`_risk_by_trade` × `_beta`（30 日日收益对 BTC 回归，限制 0–3，数据不足按 1）。
+  - `_daily_returns`：回测里只取当时已收盘的日线；相关性检查以前直接取全部数据的最后 31 天（回测前视），已改用它。
 - **持仓数上限（v2.28）**：`FW_DEFAULTS["max_positions"] = {"crypto": 5, "us_equity": 5}`，配置 `fw_limits.max_positions` 按类别合并覆盖。
   `position_class(pair)` = 资产类别名，没有归类为 `crypto`；`_confirm_entry` 在总在险风险之前检查同类别的未平交易（含挂单）数。
   freqtrade 的 `max_open_trades` 保持 -1。配置用动态交易对列表时，研究矩阵自动附加 `user_data/pairs/<配置名>.static.json`

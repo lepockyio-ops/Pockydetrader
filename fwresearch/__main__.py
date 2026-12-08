@@ -367,7 +367,7 @@ def candidate_trials(manifest: dict, states: dict, holdout_start, data_start, da
 
 
 def cmd_verdict(a) -> int:
-    from fwresearch.stats import final_verdict, stop_slip_trades
+    from fwresearch.stats import cluster_stop_trades, final_verdict, stop_slip_trades
 
     manifest, states, required = load_portfolio_results(a.results, a.current_fingerprint or None)
     base = states.get("base")
@@ -378,6 +378,11 @@ def cmd_verdict(a) -> int:
         sdf = stop_slip_trades(base["trades"], slip)
         states["stopslip"] = ({"status": "ok", "trades": sdf} if sdf is not None
                               else {"status": "error", "error": "逐笔文件缺少 exit_reason / notional / risk 列"})
+    if "clusterstop" in required:                                    # 事后近似：多笔同时止损时滑点加倍（v2.29）
+        slip = float(manifest.get("stop_slip", 0.002))
+        cdf = cluster_stop_trades(base["trades"], slip)
+        states["clusterstop"] = ({"status": "ok", "trades": cdf} if cdf is not None
+                                 else {"status": "error", "error": "逐笔文件缺少 time / exit_reason / notional / risk 列"})
     a.holdout_start = ""
     ho, registered = holdout_for(a)
     if manifest.get("idea") != a.idea:                               # v2.9：组合回测必须属于这个想法

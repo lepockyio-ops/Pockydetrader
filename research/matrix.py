@@ -80,7 +80,7 @@ def timeframe_detail() -> str | None:
     v = os.environ.get("S03_TIMEFRAME_DETAIL", "1m").strip()
     return None if v.lower() in ("", "none", "off", "0") else v
 RUN_VARIANTS = {"cost2x", "delay1", "fillthru"}  # 需要单独回测的压力方案
-POST_HOC = {"stopslip"}                         # 由 base 的逐笔记录事后计算的压力方案
+POST_HOC = {"stopslip", "clusterstop"}                         # 由 base 的逐笔记录事后计算的压力方案
 PORTFOLIO = RES / "portfolio"
 
 
@@ -117,6 +117,35 @@ def pairs_overlay() -> str | None:
     if not f.exists():
         raise SystemExit(f"{CONFIG} 用动态交易对列表，回测需要固定列表：先运行 s03ft pairs freeze --config-file {CONFIG}")
     return str(f)
+
+
+def _overlay_data() -> dict | None:
+    ov = pairs_overlay()
+    if not ov:
+        return None
+    try:
+        return json.loads(Path(ov).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def pairs_bias_gaps() -> list[str]:
+    """动态列表配置用冻结列表回测：没有按当时条件选币（fw_pit_filters）时记为数据缺口，判定最高“证据不足”。"""
+    d = _overlay_data()
+    if d is None or d.get("fw_pit_filters"):
+        return []
+    return ["交易对列表按冻结时刻的成交额选出、回测没有按当时的条件过滤（幸存者偏差）：用 s03ft pairs freeze 重新生成固定列表"]
+
+
+def pairs_bias_notes() -> list[str]:
+    d = _overlay_data()
+    if not d:
+        return []
+    notes = [f"交易对列表冻结于 {d.get('fw_pairs_frozen_at', '未知')}，共 {len((d.get('exchange') or {}).get('pair_whitelist') or [])} 个；"
+             "已下架的币不在样本里（对做多偏乐观、对做空偏悲观）"]
+    if d.get("fw_pit_filters"):
+        notes.append(f"回测按当时的条件屏蔽信号：{d['fw_pit_filters']}；价差、价格精度过滤没有历史数据，无法按当时重现")
+    return notes
 
 
 def config_args() -> list[str]:
@@ -618,6 +647,9 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                    if info.get("risk_log") and Path(info["risk_log"]).exists() else None,
                    csv=f"{rdir.name}/trades.csv", csv_sha256=hashlib.sha256(csv.read_bytes()).hexdigest(),
                    data_gaps=data_gaps(timerange, req.get("timeframe")))
+        res["data_gaps"] += pairs_bias_gaps()                        # v2.29（审查高 1）
+        res["pairs_notes"] = pairs_bias_notes()
+        res["equity_notes"] = equity_events_notes(timerange=timerange)   # v2.30 / v2.31
         if req.get("uses_news"):
             res["data_gaps"] += news_history_gaps(timerange)
             res["news_notes"] = news_history_notes()
@@ -731,6 +763,35 @@ def news_history_gaps(timerange: str, path: str | None = None) -> list[str]:
     if until and pd.Timestamp(until) < (pd.Timestamp(hi_s, tz="UTC") if hi_s else pd.Timestamp.now(tz="UTC")) - pd.Timedelta("1D"):
         gaps.append(f"新闻事件历史到 {until} 就没有了（回测到 {hi_s or '现在'}）")
     return gaps
+
+
+def equity_events_notes(path: str | None = None, timerange: str = "") -> list[str]:
+    """v2.30：美股财报日历（S03_EQUITY_EVENTS_FILE）在回测里的提示。不算缺口：只影响美股合约。
+    v2.31（审查 Low）：检查文件覆盖的日期范围；快照合成的历史（pit）按当时可见，没有前视。"""
+    p = path if path is not None else os.environ.get("S03_EQUITY_EVENTS_FILE", "")
+    miss = ("没有美股财报日历：回测里美股合约没有财报窗口与财报前平仓（实盘有）；"
+            "用 s03ft equity-events build --since <回测起点> 生成，并设 S03_EQUITY_EVENTS_FILE")
+    if not p or not Path(p).exists():
+        return [miss]
+    try:
+        d = json.loads(Path(p).read_text("utf-8"))
+    except (OSError, ValueError):
+        return [f"美股财报日历读不了：{p}"]
+    dates = sorted(str(e.get("date_et") or str(e.get("time_utc", ""))[:10]) for e in d.get("events") or [])
+    lo_s = timerange.partition("-")[0]
+    notes = []
+    if not dates:
+        return [miss]
+    if lo_s:
+        start = f"{lo_s[:4]}-{lo_s[4:6]}-{lo_s[6:8]}"
+        if dates[0] > start:
+            notes.append(f"美股财报日历从 {dates[0]} 开始，没有覆盖回测起点 {start} 之后的这一段（那段没有财报窗口）")
+    if d.get("pit"):
+        notes.append(f"财报日历由 {d.get('snapshots')} 份每日快照合成，按当时可见的日期使用（没有前视）")
+    else:
+        notes.append("财报日历用的是最终财报日期（Nasdaq 历史日期没有盘前 / 盘后时间，按两个时间都算）；"
+                     "当时公司是否已公布日期未知，可能有轻微前视")
+    return notes
 
 
 def news_history_notes(path: str | None = None) -> list[str]:

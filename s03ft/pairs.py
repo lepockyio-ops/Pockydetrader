@@ -7,7 +7,8 @@
   → user_data/pairs/<配置名>.json（列表与时间）和 <配置名>.static.json（附加配置：StaticPairList + 这份列表）
 
 研究矩阵（research/matrix.py）发现配置是动态列表时自动附加 <配置名>.static.json；没有就提示先运行 freeze。
-注意幸存者偏差：现在满足流动性条件的交易对，过去不一定满足（过去下架或流动性差的币不在里面），回测结果偏乐观。
+幸存者偏差：现在满足流动性条件的交易对，过去不一定满足。固定列表里另存了可以按历史重现的条件（fw_pit_filters：
+24 小时成交额、上市天数），回测时框架按每个时点的条件屏蔽信号；已下架的币仍不在样本里（偏乐观），研究结果会记下这一条。
 """
 from __future__ import annotations
 
@@ -27,12 +28,28 @@ def files(home: Path, config: str | Path) -> tuple[Path, Path]:
     return d / f"{stem}.json", d / f"{stem}.static.json"
 
 
-def write(home: Path, config: str | Path, pairs: list[str]) -> Path:
+def pit_filters(cfg: dict) -> dict:
+    """配置里能按历史重现的流动性条件（v2.29，审查高 1）：24 小时成交额下限、上市天数下限。
+    价差（SpreadFilter）、价格精度（PriceFilter）没有历史数据，回测里无法按当时重现。"""
+    out = {}
+    for p in cfg.get("pairlists") or []:
+        if p.get("method") == "VolumePairList" and p.get("min_value"):
+            out["min_quote_volume"] = float(p["min_value"])
+        if p.get("method") == "AgeFilter" and p.get("min_days_listed"):
+            out["min_days_listed"] = int(p["min_days_listed"])
+    return out
+
+
+def write(home: Path, config: str | Path, pairs: list[str], filters: dict | None = None) -> Path:
     lst, static = files(home, config)
     lst.parent.mkdir(parents=True, exist_ok=True)
     lst.write_text(json.dumps({"config": str(config), "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
                                "pairs": pairs}, ensure_ascii=False, indent=1) + "\n", "utf-8")
-    static.write_text(json.dumps({"pairlists": [{"method": "StaticPairList"}], "exchange": {"pair_whitelist": pairs}}), "utf-8")
+    ov = {"pairlists": [{"method": "StaticPairList"}], "exchange": {"pair_whitelist": pairs},
+          "fw_pairs_frozen_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
+    if filters:
+        ov["fw_pit_filters"] = filters                  # 回测里按当时的成交额与上市天数屏蔽信号（framework_base._pit_ok）
+    static.write_text(json.dumps(ov), "utf-8")
     return static
 
 
@@ -45,5 +62,9 @@ def freeze(home: Path, config: str | Path, extra: list[str]) -> list[str]:
     if r.returncode != 0 or not lines:
         raise RuntimeError(f"test-pairlist 失败：{(r.stderr or '')[-400:]}")
     pairs = json.loads(lines[-1])
-    write(home, config, pairs)
+    try:
+        cfg = json.loads(Path(home / config if not Path(config).is_absolute() else config).read_text("utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    write(home, config, pairs, pit_filters(cfg))
     return pairs

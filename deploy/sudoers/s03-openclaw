@@ -11,7 +11,8 @@ Cmnd_Alias S03_SERVICES = \
 
 Cmnd_Alias S03_JOBS = \
     /usr/bin/systemctl start s03-ft-export.service, \
-    /usr/bin/systemctl start s03-events.service
+    /usr/bin/systemctl start s03-events.service, \
+    /usr/bin/systemctl start s03-equity-events.service
 
 Cmnd_Alias S03_LOGS = \
     /usr/bin/journalctl -u s03-freqtrade.service -n 200 --no-pager, \

@@ -12,12 +12,17 @@ TSLA/USDT:USDT 这类）。只依赖标准库，框架与 doctor 共用。
       "flat_before_close_min": 0,             # >0：每天收盘前这么多分钟平掉持仓（0 = 不做）
       "flat_before_gap": false,               # true：下一个交易日在 2 天以上之后（周末、节假日）时，收盘前平仓
       "flat_before_gap_min": 30,              # flat_before_gap 的提前量（分钟，示例值）
-      "events_file": "",                      # 个股事件（财报、拆股、分红等）JSON；格式见 load_equity_events
+      "events_file": "",                      # 个股事件（财报、拆股、分红等）JSON；格式见 load_equity_events；
+                                              # 空 = 读环境变量 S03_EQUITY_EVENTS_FILE（v2.30，monitor/equity_events.py 生成）
       "events_required": true,                # 实盘 / dry-run：事件文件缺失、损坏、过期时拒绝新开仓
       "events_max_age_days": 3,
       "event_before_min": 1440, "event_after_min": 60,   # 事件前后不新开仓（示例值）
       "flat_before_event": true,              # 持仓遇到 event_before_min 以内的个股事件：提前平仓
-      "params": {"risk_per_trade": 0.0025}    # 覆盖框架参数：只能更严格（见 STRICTER），放宽直接报错
+      "params": {"risk_per_trade": 0.0025},   # 覆盖框架参数：只能更严格（见 STRICTER），放宽直接报错
+      "closed_entry_risk_scale": 0.5,         # v2.30：标的休市（盘后、周末、节假日）时也允许新开仓，单笔风险 × 这个系数（用户设定）；
+                                              # null = 休市不开新仓
+      "closed_gap_floor_pct": 3.0,            # v2.31：休市开仓时，定仓用的距离至少按这个跳空幅度算（%，用户设定）
+      "event_aliases": {"AMDL": "AMD"}        # v2.30：合约代码 → 用哪个股票代码的个股事件（杠杆 ETF、改名等；用户设定）
     }
   }
 
@@ -64,6 +69,9 @@ CLASS_DEFAULTS = {
     "event_after_min": 60,
     "flat_before_event": True,
     "params": {},
+    "closed_entry_risk_scale": None,   # v2.30：None = 休市不开新仓；0 < x ≤ 1 = 休市可以开仓，单笔风险 × x
+    "closed_gap_floor_pct": None,      # v2.31：休市开仓定仓用的最小距离（%）；None = 只按止损距离
+    "event_aliases": {},               # v2.30：{"合约代码": "股票代码"}，个股事件按后者匹配（两个都匹配）
     # v2.18：自动归类。auto_tradfi = true 时，交易所标为 TradFi（见 TRADFI_MARKERS）、又不在排除名单里的交易对自动归到这个类别
     # （全市场白名单会带进几百个股票合约，逐个写 pairs 不现实）。只能有一个类别打开它。
     "auto_tradfi": False,
@@ -130,6 +138,18 @@ def symbol_aliases(pair: str) -> set:
     return {b, b.split("-")[-1]}
 
 
+def norm_symbol(s: str) -> str:
+    """个股事件用的代码写法：大写、去掉点和斜杠等符号（BRK.B → BRKB）。"""
+    return re.sub(r"[^A-Z0-9]", "", str(s).upper())
+
+
+def event_symbols(pair: str, cls: dict | None = None) -> set:
+    """v2.30：个股事件匹配用的代码集合 = symbol_aliases（含去掉 HIP-3 前缀）+ 去符号写法 + 类别 event_aliases 的映射。"""
+    names = {norm_symbol(n) for n in symbol_aliases(pair)}
+    al = {norm_symbol(k): norm_symbol(v) for k, v in ((cls or {}).get("event_aliases") or {}).items()}
+    return names | {al[n] for n in names if n in al}
+
+
 def merge_params(base: dict, params: dict, cls_name: str = "") -> dict:
     """把类别参数并进框架参数；只允许更严格，否则 ValueError。"""
     out = dict(base)
@@ -173,6 +193,19 @@ def parse_classes(config: dict) -> dict:
             owner[p] = name
         for pat in full["exclude"]:
             re.compile(str(pat))                                  # 无效正则直接报错
+        sc = full["closed_entry_risk_scale"]
+        if sc is not None:
+            if isinstance(sc, bool) or not isinstance(sc, (int, float)) or not 0 < float(sc) <= 1:
+                raise ValueError(f"资产类别 {name}：closed_entry_risk_scale 必须是 null 或 (0, 1] 之间的数")
+            if float(full["flat_before_close_min"]) > 0 or full["flat_before_gap"]:
+                raise ValueError(f"资产类别 {name}：closed_entry_risk_scale 与 flat_before_close_min / flat_before_gap 冲突"
+                                 "（休市时开的仓会被立刻平掉）；二选一")
+        gf = full["closed_gap_floor_pct"]
+        if gf is not None and (isinstance(gf, bool) or not isinstance(gf, (int, float)) or not 0 < float(gf) <= 50):
+            raise ValueError(f"资产类别 {name}：closed_gap_floor_pct 必须是 null 或 (0, 50] 之间的百分数")
+        al = full["event_aliases"]
+        if not isinstance(al, dict) or not all(isinstance(k, str) and isinstance(v, str) and k and v for k, v in al.items()):
+            raise ValueError(f"资产类别 {name}：event_aliases 必须是 {{\"合约代码\": \"股票代码\"}}")
         out[name] = full
     auto = [n for n, c in out.items() if c["auto_tradfi"]]
     if len(auto) > 1:
@@ -230,7 +263,9 @@ def load_equity_events(path: str) -> dict:
     """个股事件文件：
     {"generated_at": "2026-11-20T00:00:00Z",
      "events": [{"symbol": "TSLA", "time_utc": "2027-01-28T21:00:00Z", "type": "earnings"}, ...]}
-    返回 {"error", "generated_at", "events": [(symbol, time, type)]}；按修改时间缓存。"""
+    返回 {"error", "generated_at", "events": [(symbol, time, type, (first_seen, dropped_after))]}；按修改时间缓存。
+    v2.31：快照合成的历史文件带 first_seen（第一次出现在日历里的时间）和 dropped_after（之后从日历里消失，例如改期），
+    回测只在当时可见的时段生效；没有这两个字段的事件一直有效。"""
     try:
         mt = os.path.getmtime(path)
     except OSError:
@@ -242,7 +277,10 @@ def load_equity_events(path: str) -> dict:
         data = json.load(open(path, encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("events"), list):
             raise ValueError("缺少 events 列表")
-        evs = [(str(e["symbol"]).upper(), _ts(e["time_utc"]), str(e.get("type") or "event")) for e in data["events"]]
+        evs = [(norm_symbol(e["symbol"]), _ts(e["time_utc"]), str(e.get("type") or "event"),
+                (_ts(e["first_seen"]) if e.get("first_seen") else None,          # v2.31：快照历史（按当时可见）
+                 _ts(e["dropped_after"]) if e.get("dropped_after") else None))
+               for e in data["events"]]
         info = {"error": None, "generated_at": _ts(data["generated_at"]), "events": evs, "mtime": mt}
     except (OSError, ValueError, KeyError, TypeError) as e:
         info = {"error": f"事件文件无效：{type(e).__name__}", "events": []}
@@ -252,7 +290,7 @@ def load_equity_events(path: str) -> dict:
 
 def events_status(cls: dict, now: datetime) -> tuple[str | None, list]:
     """（问题, 事件列表）。问题：未配置 / 不存在 / 无效 / 过期；没有问题为 None。"""
-    f = cls.get("events_file") or ""
+    f = cls.get("events_file") or os.environ.get("S03_EQUITY_EVENTS_FILE", "")   # v2.30：配置为空时读环境变量
     if not f:
         return "未配置个股事件文件", []
     info = load_equity_events(f)
@@ -263,25 +301,49 @@ def events_status(cls: dict, now: datetime) -> tuple[str | None, list]:
     return None, info["events"]
 
 
-def event_hit(cls: dict, events: list, symbol, now: datetime, before_only: bool = False):
-    """now 落在某个事件的 [t − before, t + after] 内时返回 (类型, 时间)；before_only 时只看还没发生的事件。
-    symbol 可以是一个代码或代码集合（symbol_aliases）。"""
-    syms = {symbol} if isinstance(symbol, str) else set(symbol)
-    b, a = timedelta(minutes=float(cls["event_before_min"])), timedelta(minutes=float(cls["event_after_min"]))
-    for sym, t, typ in events:
+def event_end(cls: dict, t: datetime, cal=None) -> datetime:
+    """事件后的禁止开仓截止时间：t + event_after_min。v2.31：允许休市开仓（closed_entry_risk_scale）时，事件若发生在休市时段，
+    截止时间至少延续到下一次开盘后的开盘缓冲结束（盘后财报不能在盘后时段就进场）。"""
+    end = t + timedelta(minutes=float(cls["event_after_min"]))
+    if cal is not None and cls.get("closed_entry_risk_scale") is not None:
+        st = cal.status(t)
+        if not st.is_open and st.next_open is not None:
+            end = max(end, st.next_open + timedelta(minutes=float(cls["entry_after_open_min"])))
+    return end
+
+
+def event_hit(cls: dict, events: list, symbol, now: datetime, before_only: bool = False, cal=None):
+    """now 落在某个事件的 [t − before, 截止时间] 内时返回 (类型, 时间)；before_only 时只看还没发生的事件。
+    symbol 可以是一个代码或代码集合（event_symbols）。cal：交易日历（v2.31，用于休市事件的截止时间）。"""
+    syms = {norm_symbol(symbol)} if isinstance(symbol, str) else {norm_symbol(x) for x in symbol}
+    b = timedelta(minutes=float(cls["event_before_min"]))
+    for ev in events:
+        sym, t, typ = ev[0], ev[1], ev[2]
         if sym not in syms:
             continue
-        if t - b <= now <= (t if before_only else t + a):
+        seen, dropped = ev[3] if len(ev) > 3 else (None, None)
+        if (seen is not None and now < seen) or (dropped is not None and now > dropped):
+            continue                                              # 当时还看不到，或已经从日历里撤掉（改期）
+        if t - b <= now <= (t if before_only else event_end(cls, t, cal)):
             return typ, t
     return None
 
 
 # ------------------------------------------------------------------ 时段规则
 def entry_block(cls: dict, cal, now: datetime) -> str | None:
-    """按交易时段判断能不能新开仓：休市、开盘缓冲、收盘缓冲（含收盘前要平仓的那段）。返回原因或 None。"""
+    """按交易时段判断能不能新开仓：休市、开盘缓冲、收盘缓冲（含收盘前要平仓的那段）。返回原因或 None。
+    v2.30：closed_entry_risk_scale 有值时休市不拦截（由 session_risk_scale 降低单笔风险）。"""
     st = cal.status(now)
     if not st.is_open:
-        return "休市"
+        if cls.get("closed_entry_risk_scale") is None:
+            return "休市"
+        # v2.31：休市可开仓时，开盘 / 收盘缓冲两侧对称：开盘前、收盘后同样长的时间也不开仓
+        if st.next_open is not None and st.next_open - now < timedelta(minutes=float(cls["entry_after_open_min"])):
+            return "开盘前缓冲"
+        pc = cal.prev_close(now) if hasattr(cal, "prev_close") else None
+        if pc is not None and now - pc < timedelta(minutes=float(cls["entry_before_close_min"])):
+            return "收盘后缓冲"
+        return None
     if st.minutes_since_open is not None and st.minutes_since_open < float(cls["entry_after_open_min"]):
         return "开盘缓冲"
     if st.minutes_to_close is not None:
@@ -291,6 +353,22 @@ def entry_block(cls: dict, cal, now: datetime) -> str | None:
         if st.minutes_to_close <= guard:
             return "收盘缓冲"
     return None
+
+
+def sizing_distance(cls: dict | None, scale: float, stop_dist: float) -> float:
+    """v2.31：定仓用的距离。休市开仓（scale < 1）且设了 closed_gap_floor_pct 时，至少按这个跳空幅度算（开盘跳空可能越过止损）。"""
+    gf = (cls or {}).get("closed_gap_floor_pct")
+    if scale < 1.0 and gf is not None:
+        return max(stop_dist, float(gf) / 100)
+    return stop_dist
+
+
+def session_risk_scale(cls: dict, cal, now: datetime) -> float:
+    """v2.30：新开仓的单笔风险系数：标的在交易时段内 = 1；休市且设了 closed_entry_risk_scale = 该值；否则 1（休市已被 entry_block 拦截）。"""
+    sc = cls.get("closed_entry_risk_scale")
+    if sc is None or cal.status(now).is_open:
+        return 1.0
+    return float(sc)
 
 
 def session_exit(cls: dict, cal, now: datetime) -> str | None:
