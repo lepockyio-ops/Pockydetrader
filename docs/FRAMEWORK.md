@@ -121,7 +121,7 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
     的第一行（下一根开盘成交）。周期越长，回测与实盘的入场时间差越大，新闻策略建议用短周期。
   - 信号行写 `fw_news_ev` → 入场计划 `n=`。`_confirm_entry`：同一事件同一交易对只开一次；`_live_real()`（dry_run = false 且不是
     `fw_testnet_only`）且 `fw_news.live_orders = false` 时写影子账本并拒绝。成交后写 custom data `fw_news_event`。
-  - `_news_block(pair, now, is_short)`：利空拦做多、利好拦做空、`@交易所` 拦全部；`news_venue` 为空时取配置里的交易所。
+  - `_news_block(pair, now, is_short)`：利空拦做多、利好拦做空、任何 `@交易所` 事件当作全市场利空只拦做多（v2.32）；`news_venue` 为空时取配置里的交易所。
     回测只在设置了事件历史时生效。
   - `_news_trigger`（`bot_loop_start` 调用，在 freqtrade 的 `analyze` 之前）：出现新事件时删掉 freqtrade 记住的
     `_IStrategy__last_candle_seen_per_pair[pair]`，本轮就会重新分析这个交易对。依赖 freqtrade 2026.11 的这个私有属性，升级 freqtrade 时要复查

@@ -22,7 +22,7 @@
   news_event_id      事件编号；策略要按事件下单时，把它写进 fw_news_ev 列（框架写进入场计划，用于去重和影子账本）
   news_attribution   rule（规则：币种是主语）/ tag（EQN 币种标签，可能误归属）
   news_age_s         信号时刻距收到事件的秒数
-  news_venue_risk    1 = 交易所级事件生效中（这时框架拒绝该交易所的一切新开仓）
+  news_venue_risk    1 = 本交易所的交易所级事件生效中（v2.32 起框架对任何交易所级事件只拦新开多单）
 实盘：只在最后一根已收盘 K 线上出现（事件“新”的那段时间）；回测：放在“收到时间 + backtest_latency_s”之后
 第一个可以下单的 K 线的信号行上（freqtrade 回测在下一根 K 线开盘成交）。
 """
@@ -173,8 +173,10 @@ def in_macro_window(events: list[dict], now: datetime, cfg: dict) -> dict | None
 
 
 def guard(events: list[dict], coin: str, venue: str, is_short: bool, now: datetime, cfg: dict | None = None) -> str | None:
-    """按方向的守卫（v2.22）：交易所级事件拦全部；利空只拦做多；利好只拦做空。
-    v2.25：宏观发布窗口（快讯确认的 CPI、非农、议息等）拦全部方向。返回原因或 None。"""
+    """按方向的守卫（v2.22）：利空只拦做多；利好只拦做空。
+    v2.25：宏观发布窗口（快讯确认的 CPI、非农、议息等）拦全部方向。
+    v2.32（用户设定）：交易所级事件（被盗、宕机、暂停提现等，target 为 "@交易所"）不论是哪个交易所、包括本交易所，
+    都当作全市场利空：拦所有币种的新开多单，放行做空。venue 参数保留（兼容调用方），守卫不再用它。返回原因或 None。"""
     m = in_macro_window(events, now, cfg or DEFAULTS)
     if m:
         return f"macro:{m['target'][2:]}@{m['scheduled_utc'][:16]}"
@@ -182,8 +184,10 @@ def guard(events: list[dict], coin: str, venue: str, is_short: bool, now: dateti
         if e.get("category") == "macro":
             continue
         tgt = e["target"]
-        if tgt == f"@{venue.lower()}":
-            return f"{e['category']}:{tgt}"
+        if tgt.startswith("@"):
+            if not is_short:
+                return f"{e['category']}:{tgt}"
+            continue
         if tgt == coin.upper():
             if (e["bias"] == "bearish" and not is_short) or (e["bias"] == "bullish" and is_short):
                 return f"{e['category']}:{tgt}"

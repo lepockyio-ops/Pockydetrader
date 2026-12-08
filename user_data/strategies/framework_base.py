@@ -91,7 +91,7 @@ FW_DEFAULTS = {
     #   news_file：BlockBeats / Odaily 每 5 分钟写的 news_blocks.json（s03-news 定时器）；
     #   news_events_file：EQN 事件触发进程实时写的 news_events.json（s03-news-eqn 服务）；
     #   news_history_file：回测用的事件历史（fwresearch news history 生成；没有就不在回测里用新闻）。
-    # 守卫按方向：利空只拦做多、利好只拦做空，交易所级事件拦全部。文件超过 news_max_age_min 未更新 = 忽略（不卡住交易）并告警。
+    # 守卫按方向：利空只拦做多、利好只拦做空，交易所级事件（任何交易所，v2.32）只拦做多。文件超过 news_max_age_min 未更新 = 忽略（不卡住交易）并告警。
     "news_file": os.environ.get("S03_NEWS_FILE", ""),
     "news_events_file": os.environ.get("S03_NEWS_EVENTS_FILE", ""),
     "news_history_file": os.environ.get("S03_NEWS_EVENTS_HISTORY", ""),

@@ -46,8 +46,10 @@ def test_pair_and_venue_blocks(tmp_path):
     assert s._news_block("BTC/USDT:USDT", t) is None
     s2, _ = _strat(tmp_path, [_blk("@binance", "withdrawal_halt")])
     assert s2._news_block("BTC/USDT:USDT", t) == "withdrawal_halt:@binance"
-    s3, _ = _strat(tmp_path, [_blk("@hyperliquid", "withdrawal_halt")])      # 别的交易所出事：不影响
-    assert s3._news_block("BTC/USDT:USDT", t) is None
+    assert s2._news_block("BTC/USDT:USDT", t, True) is None                 # v2.32：交易所级 = 全市场利空，放行做空
+    s3, _ = _strat(tmp_path, [_blk("@hyperliquid", "withdrawal_halt")])      # 别的交易所出事：也拦做多
+    assert s3._news_block("BTC/USDT:USDT", t) == "withdrawal_halt:@hyperliquid"
+    assert s3._news_block("BTC/USDT:USDT", t, True) is None
 
 
 def test_stale_disabled_and_backtest_never_block(tmp_path):
