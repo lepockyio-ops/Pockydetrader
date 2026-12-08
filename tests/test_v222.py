@@ -162,8 +162,11 @@ def test_direction_aware_guard():
     assert N.guard(evs, "SPELL", "binance", False, t) == "security:SPELL"      # 利空拦做多
     assert N.guard(evs, "SPELL", "binance", True, t) is None                   # 放行做空
     assert N.guard(evs, "XYZ", "binance", True, t) == "listing:XYZ"            # 利好拦做空
-    assert N.guard(evs, "XYZ", "binance", False, t) is None
-    assert N.guard(evs, "BTC", "okx", True, t) == "withdrawal_halt:@okx"       # 交易所级：全部拦
+    assert N.guard(evs[:2], "XYZ", "binance", False, t) is None                # 利好放行做多（v2.32：去掉 @okx，否则会被全市场利空拦）
+    assert N.guard(evs, "BTC", "okx", True, t) is None                         # v2.32：交易所级 = 全市场利空，放行做空
+    assert N.guard(evs, "BTC", "okx", False, t) == "withdrawal_halt:@okx"      # 本交易所出事：拦做多
+    assert N.guard(evs, "ETH", "hyperliquid", False, t) == "withdrawal_halt:@okx"   # 其他交易所出事：也拦做多（任何币种）
+    assert N.guard(evs, "ETH", "hyperliquid", True, t) is None
     assert N.guard(evs, "SPELL", "binance", False, NOW + timedelta(hours=7)) is None
 
 
