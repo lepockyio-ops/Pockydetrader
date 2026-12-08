@@ -21,6 +21,9 @@ from pathlib import Path
 
 EXCHANGES = ("binance", "okx", "hyperliquid")
 SECRET_FIELDS = ("key", "secret", "password", "uid", "walletAddress", "privateKey")
+# 新闻守卫文件（s03-news / s03-news-eqn 写出，与 deploy/systemd/s03-freqtrade.service 相同路径）
+NEWS_DEFAULTS = {"S03_NEWS_FILE": "/var/lib/s03-news/news_blocks.json",
+                 "S03_NEWS_EVENTS_FILE": "/var/lib/s03-news/news_events.json"}
 
 
 def config_path(home: Path, exchange: str) -> Path:
@@ -68,6 +71,23 @@ def _extra(a) -> list[str]:
     if os.environ.get("S03_FT_EXTRA_CONFIG"):                 # 本机专属设置（如代理证书），不进仓库
         out += ["-c", os.environ["S03_FT_EXTRA_CONFIG"]]
     return out
+
+
+def news_env(env: dict, defaults: dict | None = None) -> dict:
+    """实时运行（sim dryrun / testnet run）从终端启动，不经过 systemd，拿不到 S03_NEWS_FILE / S03_NEWS_EVENTS_FILE，
+    新闻守卫因此从不生效。这里在没设置（或为空）且默认文件存在时补上默认路径；已设置的值不动，文件不存在就不补
+    （等于关闭，与 systemd 服务的行为一致）。只影响实时运行：回测只读 S03_NEWS_EVENTS_HISTORY。"""
+    out = dict(env)
+    for k, path in (NEWS_DEFAULTS if defaults is None else defaults).items():
+        if not out.get(k) and Path(path).exists():
+            out[k] = path
+    return out
+
+
+def news_note(env: dict) -> str:
+    """启动时打印新闻守卫读哪些文件（便于确认守卫是否生效）。"""
+    used = [f"{k}={env[k]}" for k in NEWS_DEFAULTS if env.get(k)]
+    return ("新闻守卫：" + "，".join(used)) if used else "新闻守卫：未找到新闻文件（s03-news / s03-news-eqn 未运行？），本次运行不看新闻"
 
 
 def pairs_file(home: Path, exchange: str) -> Path:
@@ -190,7 +210,9 @@ def cmd_sim(a, home: Path, emit) -> int:
             cmd += ["--strategy", a.strategy]
         if a.strategy_path:
             cmd += ["--strategy-path", a.strategy_path]
-        return subprocess.run(cmd, cwd=home).returncode
+        env = news_env(dict(os.environ))
+        print(news_note(env), file=sys.stderr)
+        return subprocess.run(cmd, cwd=home, env=env).returncode
     return 2
 
 
