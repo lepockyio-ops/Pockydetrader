@@ -251,6 +251,10 @@ def cmd_testnet(a, home: Path, emit) -> int:
     creds, _ = read_env_file(envf, a.exchange)
     env = {k: v for k, v in os.environ.items() if not k.startswith("FREQTRADE__")}   # 不让外部环境变量改配置
     env.update(creds)
+    from s03ft.sim import news_env, news_note
+
+    env = news_env(env)
+    print(news_note(env), file=sys.stderr)
     cmd = ["freqtrade", "trade", "-c", str(cf)]
     for c in _extra(a):
         cmd += ["-c", c]
