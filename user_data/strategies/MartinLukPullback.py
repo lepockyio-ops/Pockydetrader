@@ -9,6 +9,8 @@
   本根收盘重新站上均线、高于上一根最高价、收阳；止损 = 最近 4 根最低价 × 0.999；最差入场价 = 收盘 × 1.001。
 - 做空：上面的镜像（日线下跌趋势、反弹到均线后跌回）。
 - 离场：3R 目标（luk_3R_long / luk_3R_short）；其余由框架负责（止损、分批止盈不设、交易所端止损等）。
+- 选股 / 选币过滤（v2.35，默认关闭，配置 "luk_selection" 打开）：见 luk_selection.py。股票合约和加密货币用同一套规则，
+  排名只在同一资产类别内部比较。规则来自 ML05（Martin Luk 访谈字幕），阈值都是示例值，未经数据验证；打开后是一次新的研究尝试，要登记。
 """
 from __future__ import annotations
 
@@ -21,9 +23,10 @@ from freqtrade.strategy import informative
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from framework_base import FrameworkStrategy  # noqa: E402
+from luk_selection import SelectionMixin  # noqa: E402
 
 
-class MartinLukPullback(FrameworkStrategy):
+class MartinLukPullback(SelectionMixin, FrameworkStrategy):
     timeframe = "1h"
     startup_candle_count = 240
     can_short = True
@@ -89,6 +92,7 @@ class MartinLukPullback(FrameworkStrategy):
             df.loc[short, ["enter_short", "enter_tag"]] = (1, "luk_short_proxy_v2")
             df.loc[short, "fw_stop"] = df.loc[short, "stop_high"] * 1.001
             df.loc[short, "fw_entry_cap"] = df.loc[short, "close"] * 0.999
+        df = self._apply_selection(df, metadata.get("pair"))
         # FrameworkStrategy.advise_entry applies plan encoding and direction checks.
         # populate_entry_trend must return raw Freqtrade signal columns.
         return df

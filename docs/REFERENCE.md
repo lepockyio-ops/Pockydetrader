@@ -77,6 +77,36 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
 
 v2.23 把它设为默认策略只是方便运行；它没有通过本框架的研究判定（G1–G8），实盘前必须先过研究流程。
 
+## MartinLukPullback 选股 / 选币过滤（v2.35，2026-12-09，默认关闭）
+
+来源：知识库 `knowledge/strategy-dev/martin_luk/ML05`（Martin Luk 访谈与直播字幕）。代码在 `user_data/strategies/luk_selection.py`，
+`MartinLukPullback.populate_entry_trend()` 最后调用。**未经验证**：规则是他原话的机械化近似，阈值全部是示例值。打开后每一组参数都是一次新的研究尝试，要登记。
+
+| 规则（`rules` 里的名字） | 做多 | 做空 | 默认值（示例值） |
+|---|---|---|---|
+| `liquidity` | 过去 20 根已收盘日线的日成交额中位数，在同类别里排前 `top_pct`% | 同左 | 前 50%；`min_quote_volume` 不设 |
+| `trend` | 日线 收盘 > EMA50 > EMA150（Leading） | 收盘 < EMA50 < EMA150（Lagging） | 50 / 150 |
+| `potent` | 过去 15 天出现过强势日：涨幅在同类别前 10%、成交额 ≥ 前 20 日均值 × 1.5、收盘在 EMA50 上方 | 镜像：大跌日、收盘在 EMA50 下方 | 15 天、10%、1.5 倍 |
+| `extension` | 价格 ≤ 上一根日线 EMA9 ×（1 + 0.5 × ADR） | 价格 ≥ EMA9 ×（1 − 0.5 × ADR） | EMA9、0.5 |
+| `stop_cap` | 止损距离 ≤ min(0.5 × 20 日 ADR, 3%) | 同左 | 0.5、3% |
+| `breadth` | 同类别 Leading 占比 ≥ 30% | 同类别 Lagging 占比 ≥ 30% | 0.3 / 0.3 |
+| `priority` | 写 `fw_priority` = 流动性排名分 + 30 日相对强度排名分；名额不够时框架按它分配 | 相对强度取反 | 30 天 |
+
+- **股票与加密同一套规则：** 排名、强势日、广度只在同一资产类别（`position_class`）内部比较。`classes: ["crypto"]` 表示只过滤加密货币。
+- 同类别能分类的交易对少于 `min_universe`（默认 5）时，横截面规则（liquidity、potent、breadth）判为不通过。之前回测用的 OKX 美股合约只有 5 个，正好在下限上。
+- 美股合约用的是**合约自己的**成交额和价格，不是标的股票的（缺美股日线数据源）。
+- **防前视：** 日线指标只用滚动窗口，横截面排名逐日计算；D 日的值从与 D 日日线同时收盘的那根小时 K 线开始可用（与 `merge_informative_pair` 相同）。有测试。
+- **数据要求：** EMA150 需要约 150 根日线才有值，没有值时不开仓。回测起点前至少要有 150 天日线（建议 200 天）。例如 Hyperliquid 数据若从 2026-05-10 开始，到 2026-10-07 之前不会有任何信号；日线可以单独往前多下载（`--timeframes 1d --timerange 20250101-`）。
+- **没有实现：** 自身交易反馈降档（会改弹性风险，属于用户设定）、板块 / 主题（缺板块分类数据）、标的股票成交额。
+- 冻结交易对列表仍有幸存者偏差（已下架的币不在名单里），横截面排名也受影响。
+
+回测对比（叠加示例配置）：
+
+```
+freqtrade backtesting -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json -c examples/configs/luk_selection_on.json \
+  --strategy MartinLukPullback --timeframe 1h --timerange <起点>-
+```
+
 ## freqtrade 2026.11 适配记录（2026-12-06）
 
 对比 2026.10 与 2026.11 的安装包（37 个文件有改动；GitHub 发布说明在本环境读取失败，以下来自代码对比，已核验）：
