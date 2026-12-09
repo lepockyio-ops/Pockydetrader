@@ -1,0 +1,8 @@
+{
+  "luk_regime": {
+    "enabled": true,
+    "sma_days": 200,
+    "band_pct": 0.0,
+    "classes": null
+  }
+}

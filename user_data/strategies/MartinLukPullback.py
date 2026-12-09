@@ -9,6 +9,9 @@
   本根收盘重新站上均线、高于上一根最高价、收阳；止损 = 最近 4 根最低价 × 0.999；最差入场价 = 收盘 × 1.001。
 - 做空：上面的镜像（日线下跌趋势、反弹到均线后跌回）。
 - 离场：3R 目标（luk_3R_long / luk_3R_short）；其余由框架负责（止损、分批止盈不设、交易所端止损等）。
+- 方向过滤（v2.33，默认关闭，配置 "luk_regime" 打开）：BTC 日线收盘在 200 日均线上方只允许做多、下方只允许做空。
+  动机：2026-06-01 至 12-01 Hyperliquid 测量回测里空头 +384R、多头 −70R，7–9 月震荡期是最大回撤来源（尚未验证过滤是否改善）。
+  200 日、中性带宽都是示例值，未经数据验证；打开后是一次新的研究尝试，要登记。
 """
 from __future__ import annotations
 
@@ -16,11 +19,60 @@ import math
 import os
 import sys
 
+import logging
+
+import pandas as pd
 from pandas import DataFrame
-from freqtrade.strategy import informative
+from freqtrade.strategy import informative, merge_informative_pair
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from framework_base import FrameworkStrategy  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+# 方向过滤（市场状态）默认设置。配置里的 "luk_regime" 覆盖这里，例如回测时叠加一份
+# {"luk_regime": {"enabled": true}} 的配置文件，就能和不叠加的结果对比。数值都是示例值，未经数据验证。
+REGIME_DEFAULTS = {
+    "enabled": False,       # 默认关闭：不改变现有实盘 / dry-run 行为
+    "sma_days": 200,        # BTC 日线均线天数
+    "band_pct": 0.0,        # 中性带：|收盘 / 均线 − 1| ≤ band_pct% 时多空都不开（0 = 不设中性带）
+    "classes": None,        # 只对这些资产类别生效（例如 ["crypto"]；加密货币写 "crypto"）；None = 全部交易对
+}
+
+
+def regime_settings(config: dict | None) -> dict:
+    """合并并校验 luk_regime 配置。取值无效时报错：研究不能悄悄跑错方案。"""
+    raw = (config or {}).get("luk_regime") or {}
+    if not isinstance(raw, dict):
+        raise ValueError("luk_regime 必须是 JSON 对象")
+    unknown = set(raw) - set(REGIME_DEFAULTS)
+    if unknown:
+        raise ValueError(f"luk_regime 含未知参数：{sorted(unknown)}")
+    st = {**REGIME_DEFAULTS, **raw}
+    if not isinstance(st["enabled"], bool):
+        raise ValueError("luk_regime.enabled 必须是 true / false")
+    n = st["sma_days"]
+    if isinstance(n, bool) or not isinstance(n, int) or n < 2:
+        raise ValueError("luk_regime.sma_days 必须是 ≥ 2 的整数")
+    b = st["band_pct"]
+    if isinstance(b, bool) or not isinstance(b, (int, float)) or not 0 <= b < 50:
+        raise ValueError("luk_regime.band_pct 必须是 0–50 之间的百分数")
+    c = st["classes"]
+    if c is not None and (not isinstance(c, list) or not all(isinstance(x, str) for x in c)):
+        raise ValueError("luk_regime.classes 必须是类别名列表或 null")
+    return st
+
+
+def regime_columns(btc_daily: DataFrame, sma_days: int, band_pct: float) -> DataFrame:
+    """BTC 日线 → 每天收盘后的方向许可：regime_long / regime_short（1 允许，0 不允许）。
+    均线数据不足（前 sma_days − 1 天）时为 NaN：调用方按“不知道市场状态就不开仓”处理。"""
+    d = btc_daily[["date", "open", "high", "low", "close", "volume"]].copy()
+    sma = d["close"].rolling(sma_days, min_periods=sma_days).mean()
+    k = band_pct / 100.0
+    known = sma.notna()
+    d["regime_long"] = (d["close"] > sma * (1 + k)).astype(float).where(known)
+    d["regime_short"] = (d["close"] < sma * (1 - k)).astype(float).where(known)
+    return d[["date", "open", "high", "low", "close", "volume", "regime_long", "regime_short"]]
 
 
 class MartinLukPullback(FrameworkStrategy):
@@ -89,8 +141,57 @@ class MartinLukPullback(FrameworkStrategy):
             df.loc[short, ["enter_short", "enter_tag"]] = (1, "luk_short_proxy_v2")
             df.loc[short, "fw_stop"] = df.loc[short, "stop_high"] * 1.001
             df.loc[short, "fw_entry_cap"] = df.loc[short, "close"] * 0.999
+        df = self._apply_regime(df, metadata.get("pair"))
         # FrameworkStrategy.advise_entry applies plan encoding and direction checks.
         # populate_entry_trend must return raw Freqtrade signal columns.
+        return df
+
+    def regime_settings(self) -> dict:
+        return regime_settings(getattr(self, "config", None))
+
+    def _regime_frame(self, df: DataFrame, pair: str) -> DataFrame | None:
+        """把 BTC 日线的方向许可对齐到本交易对的 1 小时 K 线（merge_informative_pair：当天日线收盘后才可用，无前视）。
+        BTC 日线由框架的 informative_pairs() 订阅；取不到时返回 None。"""
+        st = self.regime_settings()
+        btc = self._btc_pair(pair)
+        try:
+            daily = self.dp.get_pair_dataframe(btc, "1d")
+        except Exception:                                   # noqa: BLE001
+            daily = None
+        if daily is None or daily.empty:
+            return None
+        reg = regime_columns(daily, st["sma_days"], st["band_pct"])
+        merged = merge_informative_pair(df[["date"]].copy(), reg, self.timeframe, "1d", ffill=True)
+        return merged
+
+    def _apply_regime(self, df: DataFrame, pair: str | None) -> DataFrame:
+        """方向过滤（默认关闭）：BTC 在均线上方只留做多信号，下方只留做空信号；状态未知时两边都去掉。"""
+        st = self.regime_settings()
+        df["regime_long"], df["regime_short"] = 1, 1
+        if not st["enabled"] or not pair:
+            return df
+        if st["classes"] is not None:
+            cls = self.asset_class(pair) or "crypto"
+            if cls not in st["classes"]:
+                return df
+        m = self._regime_frame(df, pair)
+        if m is None:
+            logger.warning("方向过滤：取不到 %s 的日线，%s 本轮不开仓", self._btc_pair(pair), pair)
+            df["regime_long"], df["regime_short"] = 0, 0
+        else:
+            df["regime_long"] = pd.to_numeric(m["regime_long_1d"], errors="coerce").fillna(0).astype(int).to_numpy()
+            df["regime_short"] = pd.to_numeric(m["regime_short_1d"], errors="coerce").fillna(0).astype(int).to_numpy()
+            unknown = int(m["regime_long_1d"].isna().sum())
+            if unknown:
+                logger.warning("方向过滤：%s 有 %d / %d 根 K 线算不出 BTC %d 日均线（日线历史不够），这些 K 线不开仓",
+                               pair, unknown, len(m), st["sma_days"])
+        drop_long = df["enter_long"].eq(1) & df["regime_long"].eq(0)
+        drop_short = df["enter_short"].eq(1) & df["regime_short"].eq(0)
+        df.loc[drop_long, "enter_long"] = 0
+        df.loc[drop_short, "enter_short"] = 0
+        gone = (drop_long | drop_short) & df["enter_long"].eq(0) & df["enter_short"].eq(0)
+        df.loc[gone, "enter_tag"] = ""
+        df.loc[gone, ["fw_stop", "fw_entry_cap"]] = float("nan")
         return df
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:

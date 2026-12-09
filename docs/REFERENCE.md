@@ -77,6 +77,32 @@ python monitor/run_monitor.py gate              # OpenClaw 白名单代理（127
 
 v2.23 把它设为默认策略只是方便运行；它没有通过本框架的研究判定（G1–G8），实盘前必须先过研究流程。
 
+## MartinLukPullback 方向过滤（v2.33，2026-12-09，默认关闭）
+
+动机：2026-06-01 至 12-01 Hyperliquid 测量回测（单笔风险 0.1% 测量外壳，守卫轮）空头 +383.8R、多头 −70.3R，最大回撤 379R 集中在 7–9 月（来源：用户提供的回测报告，未在本环境复核）。
+过滤能否改善结果**未经验证**，要回测对比后再决定是否打开。
+
+| 项 | 规则 | 标签 |
+|---|---|---|
+| 参考标的 | 与交易对同计价币的 BTC 永续（`_btc_pair`，例如 `BTC/USDC:USDC`）；框架已订阅它的日线 | — |
+| 做多 | BTC 上一根**已收盘**日线收盘价 > 200 日 SMA ×（1 + 中性带） | 200 日为示例值 |
+| 做空 | BTC 上一根已收盘日线收盘价 < 200 日 SMA ×（1 − 中性带） | 同上 |
+| 中性带 `band_pct` | 默认 0（不设）；设 2 表示均线上下 2% 内多空都不开（震荡期暂停） | 示例值 |
+| 状态未知 | 日线不足 200 根或取不到 BTC 日线：多空都不开，并写警告日志 | 框架约定：不知道就不开 |
+| 适用范围 `classes` | 默认全部交易对；`["crypto"]` 表示美股合约不受过滤 | 示例值 |
+| 防前视 | `merge_informative_pair`：D 日日线收盘后（D 日 23:00 那根 1 小时 K 线收盘）才生效；有测试覆盖 | — |
+
+打开方式：配置里加 `"luk_regime": {"enabled": true}`，或回测时叠加 `examples/configs/luk_regime_on.json`：
+
+```bash
+freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback --timerange 20260601-20261201                                       # 不过滤
+freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS -c examples/configs/luk_regime_on.json --strategy MartinLukPullback --timerange 20260601-20261201  # 过滤
+```
+
+数据要求：BTC 日线要比回测起点早至少 200 天（20260601 起点需要 2025-11-13 以前的日线）。freqtrade 按 `startup_candle_count = 240`
+为日线多载 240 天，前提是数据文件里有：`freqtrade download-data ... --timeframes 1d --timerange 20250901-`。日志出现“算不出 BTC 200 日均线”说明历史不够。
+打开过滤是一次新的研究尝试，按 `lab idea move --to backtesting` 登记。
+
 ## freqtrade 2026.11 适配记录（2026-12-06）
 
 对比 2026.10 与 2026.11 的安装包（37 个文件有改动；GitHub 发布说明在本环境读取失败，以下来自代码对比，已核验）：
