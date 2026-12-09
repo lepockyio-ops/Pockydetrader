@@ -163,7 +163,12 @@ CATEGORIES: dict[str, tuple[str, int, str, bool]] = {
     "security": (r"(?i)hack(ed|er)?s?\b|exploit(ed)?\b|drain(ed)?\b|stolen|被盗|黑客|遭(到)?攻击|攻击事件|安全事件|漏洞(被)?利用|漏洞攻击",
                  24, "chain", True),
     "delisting": (r"(?i)delist|下架|退市", 72, "plain", False),
-    "enforcement": (r"(?i)\bSEC\b.{0,40}(sue|charge|lawsuit|enforcement)|lawsuit|indict|起诉|指控|执法行动|立案调查|冻结资产|认罪",
+    # v2.33（用户要求，2026-12-09）：只认真正的执法：罚款、起诉 / 诉讼、监管禁令、吊销牌照、刑事指控。
+    # 去掉了“冻结资产”（Tether / 交易所冻结黑客资金是后续报道，不是对交易所执法）和不带执法主体的“指控”。
+    "enforcement": (r"(?i)\bSEC\b.{0,40}(sue|charge|lawsuit|enforcement)|lawsuit|\bsued\b|indict|\bfined\b|\bfines\b|penalt(y|ies)"
+                    r"|cease[- ]and[- ]desist|\b(banned|bans)\b|起诉|被诉|诉讼|罚款|罚金|处罚|执法行动|立案调查|认罪|禁令"
+                    r"|吊销|(撤销|暂停|收回).{0,6}(牌照|许可|执照)|禁止.{0,8}(运营|经营|提供|开展)"
+                    r"|(SEC|CFTC|DOJ|司法部|检察|监管|当局|政府|法院|FCA|FinCEN|OFAC).{0,20}指控|被.{0,10}指控",
                     12, "", True),
     "withdrawal_halt": (r"(?i)(suspend|halt|pause)\w*\s+(\w+\s+){0,3}withdraw|暂停.{0,10}(提币|提现|充提|提款)|(提币|提现)(暂停|中断)",
                         12, "plain", True),
@@ -185,6 +190,21 @@ EXCLUDE_SENT = (r"(?i)升级|维护|硬分叉|maintenance|upgrade|拒绝支付"
                 r"|若|如果|假如|有朝一日|建议|提醒|谨防|防范"                    # 假设与提醒，不是已发生的事件
                 r"|黑客松|黑客马拉松|hackathon|Hack\s*AI"                         # 黑客松是活动，不是攻击
                 r"|^\s*(此前|据此前|此前消息|去年|今年\s*\d+\s*月)|昨日报道")   # 背景回顾（旧闻重述）
+# v2.33（用户要求，2026-12-09）：交易所级事件的后续 / 利好报道不再生成事件。只看“交易所名 + 风险词”所在的那一句：
+#   已覆盖损失、已冻结 / 协助冻结黑客资金、恢复提现、资金流入、回购补储备、黑客转移 / 兑换被盗资产、洗钱等。
+#   “将赔付 / 将覆盖”这类首发报道里常见的承诺不算后续（避免把第一条报道也过滤掉）。示例值，未经回放验证。
+VENUE_FOLLOWUP = (r"(?i)已(经)?\s*(覆盖|弥补|补偿|赔付|补足|冻结|追回|恢复|全额)|(被|遭)\s*冻结|冻结了|协助冻结|Tether.{0,12}冻结"
+                  r"|冻结.{0,20}(黑客|被盗|攻击者|涉案)|(黑客|被盗|攻击者|涉案).{0,20}冻结|\bfroze(n)?\b|freez(e|es|ing)\b"
+                  r"|恢复.{0,15}(提现|提币|充提|充值|交易|服务|运营)|resum(e|ed|es|ing)\b|reopen"
+                  r"|流入|inflow|回购|buy-?back|(补充|补足|充实).{0,6}储备|储备证明|proof.of.reserve"
+                  r"|洗钱|launder|混币|mixer|(黑客|攻击者|hacker|exploiter|attacker)s?.{0,15}(转移|兑换|换成|换为|跨链|出售|卖出|抛售"
+                  r"|moved|moves|transferr|swapp|sold|sells|bridg)|covered.{0,20}loss|reimburs|compensated")
+# v2.33（用户设定，2026-12-09）：同一交易所、同一类别的事件按“件”算，不按报道算：
+#   第一条报道起 VENUE_CLUSTER_H 小时内的后续报道并入同一事件、不延长守卫；守卫时长也封顶在 VENUE_CLUSTER_H 小时。
+#   VENUE_CLUSTER_CHAIN = True 时改为“与上一条报道相隔不到 VENUE_CLUSTER_H 小时就算同一件事”（连续报道只拦一次）。
+#   与 user_data/strategies/fw_news.py 的同名常量必须一致（测试检查）。
+VENUE_CLUSTER_H = 12
+VENUE_CLUSTER_CHAIN = True                      # 用户选择（2026-12-09）：连续报道都算同一件事
 MAINTENANCE = r"(?i)升级|维护|硬分叉|maintenance|upgrade"     # 整条提到升级维护时，不判暂停提现（宕机照判：真实宕机报道常提到升级重启）
 EXCLUDE = EXCLUDE_DOC + "|" + EXCLUDE_SENT[4:]          # 兼容旧名
 # 汇总帖：正文是“1. … 2. …”编号列表（星球早 / 午 / 晚讯、日报等）
@@ -288,6 +308,8 @@ def _classify_sentence(sent: str, maint: bool = False) -> set[Hit]:
         if not any(re.search(p, text) for p in pats):
             continue
         located = any(re.search(VENUE_LOCATION.format(v=_scoped(p)), text) for p in pats)
+        if re.search(VENUE_FOLLOWUP, text):                 # v2.33：后续 / 利好报道不生成交易所级事件
+            continue
         for c, _, h, _, venue_ok in cats:
             if not venue_ok or (c == "withdrawal_halt" and other_tokens):
                 continue
@@ -366,14 +388,44 @@ def _write_atomic(path: Path, data: Any) -> None:
 
 
 # ======================================================================== 守卫
+def same_venue_event(head: datetime, last: datetime, t: datetime) -> bool:
+    """v2.33：t 时刻的报道是否并入同一件交易所级事件（head = 该事件第一条报道，last = 最近一条）。"""
+    anchor = last if VENUE_CLUSTER_CHAIN else head
+    return timedelta(0) <= t - anchor < timedelta(hours=VENUE_CLUSTER_H)
+
+
+def venue_cap(start: datetime, until: datetime) -> datetime:
+    """v2.33：交易所级事件的守卫从第一条报道起最多 VENUE_CLUSTER_H 小时。"""
+    return min(until, start + timedelta(hours=VENUE_CLUSTER_H))
+
+
+def venue_events(hits: list[tuple[datetime, datetime, Any]]) -> list[list]:
+    """v2.33：同一（交易所, 类别）的命中 [(起点, 截止, 附带数据)] → 事件 [[起点, 截止, 第一条的附带数据, 报道数]]。
+    后续报道只计数，不延长截止。"""
+    out: list[list] = []
+    last = None
+    for s, u, p in sorted(hits, key=lambda h: h[0]):
+        if out and same_venue_event(out[-1][0], last, s):
+            out[-1][3] += 1
+        else:
+            out.append([s, venue_cap(s, u), p, 1])
+        last = s
+    return out
+
+
 def build_blocks(items: list[dict], now: datetime) -> list[dict]:
     """从近期快讯（可来自多个来源）算出仍然有效的封禁。起点用新闻自带时间（解析不了就用收到时间），过期的不再输出。
-    同一（目标, 类别）只留截止最晚的一条，所以两家报同一件事不会叠加时长。"""
+    同一（目标, 类别）只留截止最晚的一条，所以两家报同一件事不会叠加时长。
+    v2.33：交易所级（"@交易所"）按“件”算：后续报道不再延长封禁，封禁从第一条报道起最多 VENUE_CLUSTER_H 小时。"""
     out: dict[tuple[str, str], dict] = {}
+    venue_hits: dict[tuple[str, str], list] = {}
     for i in items:
         start = datetime.fromisoformat(i.get("create_time_utc") or i["received_at"])
         for h in classify_item(i):
             until = start + timedelta(hours=h.hours)
+            if h.target.startswith("@"):
+                venue_hits.setdefault((h.target, h.category), []).append((start, until, i))
+                continue
             if until <= now:
                 continue
             key = (h.target, h.category)
@@ -382,6 +434,15 @@ def build_blocks(items: list[dict], now: datetime) -> list[dict]:
                             "source": i.get("source", "blockbeats"), "news_id": i.get("id"), "title": i.get("title", "")[:200],
                             "excerpt": body_text(i.get("content", ""))[:200], "link": i.get("link", ""),
                             "received_at": i["received_at"]}
+    for (target, cat), hs in venue_hits.items():
+        live = [v for v in venue_events(hs) if v[0] <= now < v[1]]
+        if not live:
+            continue
+        start, until, i, n = live[-1]
+        out[(target, cat)] = {"target": target, "category": cat, "until_utc": until.isoformat(),
+                              "source": i.get("source", "blockbeats"), "news_id": i.get("id"), "title": i.get("title", "")[:200],
+                              "excerpt": body_text(i.get("content", ""))[:200], "link": i.get("link", ""),
+                              "received_at": i["received_at"], "reports": n}
     from fwresearch import news_events as ne            # v2.25：宏观数据发布（预告 / 已公布）也写进守卫文件，供框架的宏观守卫用
     kept: list[dict] = []
     for i in sorted(items, key=lambda x: x.get("create_time_utc") or x.get("received_at") or ""):
@@ -468,6 +529,7 @@ def replay(items, since: datetime, until: datetime) -> dict:
     """守卫回放（研究 / 审规则用）：把存档里 [since, until) 的快讯按当前规则重新分类，
     统计每个目标被封的时间占比与命中标题。用来检查误报——封禁占比过高说明规则太宽。"""
     iv: dict[str, list[tuple[datetime, datetime]]] = {}
+    vh: dict[tuple[str, str], list] = {}
     hits: list[dict] = []
     seen: set = set()
     for i in items:
@@ -482,8 +544,16 @@ def replay(items, since: datetime, until: datetime) -> dict:
             continue
         seen.add(k)
         for h in classify_item(i):
-            iv.setdefault(h.target, []).append((start, min(start + timedelta(hours=h.hours), until)))
+            if h.target.startswith("@"):
+                vh.setdefault((h.target, h.category), []).append((start, start + timedelta(hours=h.hours), None))
+            else:
+                iv.setdefault(h.target, []).append((start, min(start + timedelta(hours=h.hours), until)))
             hits.append({"time": t, "source": k[0], "target": h.target, "category": h.category, "title": i.get("title", "")[:120]})
+    venue_n: dict[str, int] = {}
+    for (tgt, cat), hs in vh.items():                    # v2.33：交易所级按“件”算，后续报道不延长
+        evs = venue_events(hs)
+        venue_n[f"{tgt}:{cat}"] = len(evs)
+        iv.setdefault(tgt, []).extend((s0, min(u0, until)) for s0, u0, _, _ in evs)
     span = (until - since).total_seconds()
     pct = {}
     for tgt, v in iv.items():
@@ -498,6 +568,7 @@ def replay(items, since: datetime, until: datetime) -> dict:
         tot += (ce - cs).total_seconds()
         pct[tgt] = round(100 * tot / span, 1)
     return {"since": since.isoformat(), "until": until.isoformat(), "news": len(seen), "blocked_pct": dict(sorted(pct.items())),
+            "venue_events": dict(sorted(venue_n.items())),
             "hits": sorted(hits, key=lambda x: x["time"])}
 
 

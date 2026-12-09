@@ -42,7 +42,8 @@ TAG_EXCLUDE = set(bb.COINS) | {"USDT", "USDC", "USD", "FDUSD", "DAI", "USD1", "U
 MAX_TAGS = 2                                        # 示例值
 MERGE_MIN = 30                                      # 同一（目标, 类别）多少分钟内的报道算同一事件（示例值）
 KEEP_HOURS = 48
-RULES = "fwresearch/news_events.py v2.22（rule = blockbeats.classify；tag = EQN 币种标签 + 风险词；类别与时长均为示例值）"
+RULES = ("fwresearch/news_events.py v2.33（rule = blockbeats.classify；tag = EQN 币种标签 + 风险词；"
+         "交易所级事件按件合并（连续报道算一件）、最多 12 小时（用户设定）；其余类别与时长均为示例值）")
 
 
 def _iso(t: datetime) -> str:
@@ -116,6 +117,8 @@ def events_for_item(item: dict, max_tags: int = MAX_TAGS) -> list[dict]:
         if cat not in BIAS or cat == "macro":
             continue
         until = start + timedelta(hours=hours_for(cat))
+        if target.startswith("@"):
+            until = bb.venue_cap(start, until)          # v2.33：交易所级事件最多 VENUE_CLUSTER_H 小时
         out.append({"id": event_id(target, cat, received), "target": target, "category": cat, "bias": BIAS[cat],
                     "attribution": how, "received_utc": _iso(received), "published_utc": _iso(published) if published else None,
                     "latency_s": round((received - published).total_seconds(), 1) if published else None,
@@ -126,7 +129,8 @@ def events_for_item(item: dict, max_tags: int = MAX_TAGS) -> list[dict]:
 
 
 class EventStore:
-    """事件文件：合并同一事件（同一目标与类别、MERGE_MIN 分钟内）、保留 KEEP_HOURS 小时、原子写入。"""
+    """事件文件：合并同一事件（同一目标与类别、MERGE_MIN 分钟内）、保留 KEEP_HOURS 小时、原子写入。
+    v2.33：交易所级事件（"@交易所"）按“件”合并（blockbeats.same_venue_event），后续报道只记 reports / last_report_utc，不延长守卫。"""
 
     def __init__(self, path: str | Path, merge_min: float = MERGE_MIN, keep_hours: float = KEEP_HOURS):
         self.path = Path(path)
@@ -142,9 +146,18 @@ class EventStore:
         new = []
         for e in events:
             r = _parse(e["received_utc"])
+            venue = e["target"].startswith("@") and not e.get("scheduled_utc")
             same = next((x for x in self.events if x["target"] == e["target"] and x["category"] == e["category"]
                          and (same_macro(x, e) if e.get("scheduled_utc") and x.get("scheduled_utc")
+                              else self._same_venue(x, r) if venue
                               else abs(_parse(x["received_utc"]) - r) <= self.merge)), None)
+            if same and venue:                          # v2.33：交易所级后续报道只计数，不延长守卫
+                for s in e.get("sources") or []:
+                    if s and s not in same.setdefault("sources", []):
+                        same["sources"].append(s)
+                same["reports"] = int(same.get("reports") or 1) + 1
+                same["last_report_utc"] = max(same.get("last_report_utc") or same["received_utc"], e["received_utc"])
+                continue
             if same:
                 for s in e.get("sources") or []:
                     if s and s not in same.setdefault("sources", []):
@@ -159,6 +172,12 @@ class EventStore:
             self.events.append(dict(e))
             new.append(e)
         return new
+
+    @staticmethod
+    def _same_venue(x: dict, r: datetime) -> bool:
+        head = _parse(x["received_utc"])
+        last = _parse(x.get("last_report_utc")) or head
+        return bb.same_venue_event(head, last, r) or abs(head - r) <= timedelta(minutes=MERGE_MIN)
 
     def write(self, now: datetime, sources: dict, ok: bool | None = None) -> None:
         cutoff = _iso(now - self.keep)

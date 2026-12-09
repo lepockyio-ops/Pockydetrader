@@ -5,6 +5,7 @@
   - news_blocks.json：BlockBeats / Odaily 每 5 分钟写（S03_NEWS_FILE，v2.4 起的守卫文件），按类别换算成同样的事件；
   - 回测：事件历史文件（S03_NEWS_EVENTS_HISTORY，`python -m fwresearch news history` 生成）。
 同一（目标, 类别）30 分钟内的多条合并为一个事件，收到时间取最早的。
+v2.33：交易所级事件（"@交易所"）按“件”合并：与上一条相隔不到 12 小时的后续报道都并入同一事件、不延长守卫，守卫从第一条报道起最多 12 小时（VENUE_CLUSTER_H，用户设定）。
 
 配置（freqtrade 配置文件，用户设定；以下是默认值，均为示例值）：
   "fw_news": {
@@ -45,6 +46,13 @@ DEFAULTS = {"live_orders": False, "signal_max_age_s": 300, "max_publish_age_s": 
             # 拒绝一切新开仓。可关闭；没有相关快讯时不拦（不是必要条件）。时长是示例值。
             "macro_guard": True, "macro_before_min": 120, "macro_after_min": 60}
 MERGE_MIN = 30
+# v2.33（用户设定，2026-12-09）：交易所级事件（"@交易所"）按“件”算，不按报道算。同一交易所、同一类别：
+#   第一条报道起 VENUE_CLUSTER_H 小时内的后续报道并入同一事件，不延长守卫；守卫从第一条报道起最多 VENUE_CLUSTER_H 小时。
+#   VENUE_CLUSTER_CHAIN = True：与上一条报道相隔不到 VENUE_CLUSTER_H 小时就算同一件事（连续报道只拦一次）。
+#   回测（事件历史文件）与实盘都经过 merge()，旧的历史文件不用重新生成也按新口径合并。
+#   与 fwresearch/blockbeats.py 的同名常量必须一致（测试检查）。
+VENUE_CLUSTER_H = 12
+VENUE_CLUSTER_CHAIN = True                      # 用户选择（2026-12-09）：连续报道都算同一件事
 COLUMNS = ("news_bias", "news_category", "news_event_id", "news_attribution", "news_age_s", "news_venue_risk", "news_macro")
 
 
@@ -102,12 +110,33 @@ def from_blocks(data: dict | None) -> list[dict]:
     return out
 
 
+def _same_venue(x: dict, r: datetime) -> bool:
+    head = _t(x["received_utc"])
+    anchor = (_t(x.get("last_report_utc")) or head) if VENUE_CLUSTER_CHAIN else head
+    return timedelta(0) <= r - anchor < timedelta(hours=VENUE_CLUSTER_H) or abs(head - r) <= timedelta(minutes=MERGE_MIN)
+
+
 def merge(events: list[dict]) -> list[dict]:
-    """同一（目标, 类别）MERGE_MIN 分钟内只留最早收到的一条（截止取最晚）。"""
+    """同一（目标, 类别）MERGE_MIN 分钟内只留最早收到的一条（截止取最晚）。
+    v2.33：交易所级事件按“件”合并（见 VENUE_CLUSTER_H），后续报道不延长截止，截止封顶。"""
     out: list[dict] = []
     for e in sorted(events, key=lambda x: str(x.get("received_utc") or "")):
         r = _t(e.get("received_utc"))
         if r is None or e.get("category") not in BIAS:
+            continue
+        if str(e.get("target") or "").startswith("@") and not e.get("scheduled_utc"):
+            same = next((x for x in reversed(out) if x["target"] == e["target"] and x["category"] == e["category"]), None)
+            if same and _same_venue(same, r):
+                same["reports"] = int(same.get("reports") or 1) + int(e.get("reports") or 1)
+                same["last_report_utc"] = e.get("last_report_utc") or e["received_utc"]
+                if e.get("attribution") == "rule":
+                    same["attribution"] = "rule"
+                continue
+            start = _t(e.get("published_utc")) or r
+            u = _t(e.get("until_utc"))
+            cap = start + timedelta(hours=VENUE_CLUSTER_H)
+            out.append({**e, "bias": e.get("bias") or BIAS[e["category"]],
+                        "until_utc": (min(u, cap) if u else cap).isoformat(), "reports": int(e.get("reports") or 1)})
             continue
         same = next((x for x in out if x["target"] == e["target"] and x["category"] == e["category"]
                      and ((abs(_t(x["scheduled_utc"]) - _t(e["scheduled_utc"])) <= timedelta(minutes=15)

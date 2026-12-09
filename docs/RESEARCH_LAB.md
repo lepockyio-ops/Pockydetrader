@@ -185,7 +185,7 @@ s03ft lab vt-check --vt-bin /opt/s03/vt-venv/bin
 | 部分 | 文件 / 命令 | 行为 |
 |---|---|---|
 | 采集与存档 | `s03-news.timer`（每 5 分钟）→ `python -m fwresearch news collect` | 拉取“全部”和“重要”快讯；按（id, 分类）只追加存档，记录收到时间；生成 `news_blocks.json` |
-| 事件规则 | `fwresearch/blockbeats.py` 的 `COINS`、`VENUES`、`CATEGORIES`、`EXCLUDE` | 同一段文字同时出现“币种或交易所”和“风险类别”才命中。封禁时长：被盗 24 小时、下架 72 小时、执法 12 小时、暂停提现 12 小时、脱锚 6 小时、宕机 6 小时、大额解锁 6 小时（均为示例值）。交易所级事件封禁该交易所上的全部币种 |
+| 事件规则 | `fwresearch/blockbeats.py` 的 `COINS`、`VENUES`、`CATEGORIES`、`EXCLUDE` | 同一段文字同时出现“币种或交易所”和“风险类别”才命中。封禁时长：被盗 24 小时、下架 72 小时、执法 12 小时、暂停提现 12 小时、脱锚 6 小时、宕机 6 小时、大额解锁 6 小时（均为示例值）。交易所级事件封禁该交易所上的全部币种。v2.33（用户设定）：交易所级事件按“件”算：同一交易所同一类别，与上一条报道相隔不到 12 小时的后续报道都并入同一事件、不续期（连续报道只拦一次），封禁从第一条报道起最多 12 小时；静默满 12 小时后再出现的报道才算新的一件；冻结 / 追回 / 已覆盖损失 / 恢复提现 / 资金流入 / 回购 / 黑客转移资产等后续或利好报道不生成交易所级事件；执法只认罚款、起诉 / 诉讼、禁令、吊销牌照和有执法主体的指控 |
 | 交易程序读取 | `framework_base.py` 的 `_news_block()`：`s03-freqtrade.service` 已设置 `S03_NEWS_FILE`，在 `confirm_trade_entry` 里检查；`s03ft status` 显示 `news_guard` | 只在守卫状态为 `ok` 时封禁；文件超过 30 分钟未更新就忽略并记日志，不会卡住交易；回测不应用（没有历史） |
 | 市场数据快照 | `s03-news-data.timer`（每天 00:40 UTC）→ `news data` | 存 ETF、稳定币、持仓量、美债、美元指数、Bitfinex 多头、顶底指标等原始返回 |
 | 研究 agent | MCP 服务器 `blockbeats`（默认关闭）经 `mcp-guard` 放行 18 个只读工具 | 只给 `s03-research`，其他 agent 一律拒绝 |
