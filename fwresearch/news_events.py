@@ -43,7 +43,7 @@ MAX_TAGS = 2                                        # 示例值
 MERGE_MIN = 30                                      # 同一（目标, 类别）多少分钟内的报道算同一事件（示例值）
 KEEP_HOURS = 48
 RULES = ("fwresearch/news_events.py v2.33（rule = blockbeats.classify；tag = EQN 币种标签 + 风险词；"
-         "交易所级事件按件合并、最多 12 小时（用户设定）；其余类别与时长均为示例值）")
+         "交易所级事件按件合并（连续报道算一件）、最多 12 小时（用户设定）；其余类别与时长均为示例值）")
 
 
 def _iso(t: datetime) -> str:

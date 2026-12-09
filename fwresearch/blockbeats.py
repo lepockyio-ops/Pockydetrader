@@ -204,7 +204,7 @@ VENUE_FOLLOWUP = (r"(?i)已(经)?\s*(覆盖|弥补|补偿|赔付|补足|冻结|�
 #   VENUE_CLUSTER_CHAIN = True 时改为“与上一条报道相隔不到 VENUE_CLUSTER_H 小时就算同一件事”（连续报道只拦一次）。
 #   与 user_data/strategies/fw_news.py 的同名常量必须一致（测试检查）。
 VENUE_CLUSTER_H = 12
-VENUE_CLUSTER_CHAIN = False
+VENUE_CLUSTER_CHAIN = True                      # 用户选择（2026-12-09）：连续报道都算同一件事
 MAINTENANCE = r"(?i)升级|维护|硬分叉|maintenance|upgrade"     # 整条提到升级维护时，不判暂停提现（宕机照判：真实宕机报道常提到升级重启）
 EXCLUDE = EXCLUDE_DOC + "|" + EXCLUDE_SENT[4:]          # 兼容旧名
 # 汇总帖：正文是“1. … 2. …”编号列表（星球早 / 午 / 晚讯、日报等）

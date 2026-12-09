@@ -37,7 +37,7 @@ def _stream(hours: int = 5 * 7 * 24, every_h: int = 6) -> list[dict]:
 
 def test_constants_match_framework():
     assert N.VENUE_CLUSTER_H == bb.VENUE_CLUSTER_H == 12            # 用户设定
-    assert N.VENUE_CLUSTER_CHAIN == bb.VENUE_CLUSTER_CHAIN
+    assert N.VENUE_CLUSTER_CHAIN is bb.VENUE_CLUSTER_CHAIN is True  # 用户选择：连续报道都算同一件事
 
 
 @pytest.mark.parametrize("text", [
@@ -98,7 +98,10 @@ def _blocked_hours(events: list[dict]) -> float:
     return (tot + ((cur[1] - cur[0]).total_seconds() if cur else 0)) / 3600
 
 
-def test_history_and_merge_cap_each_event_at_12h():
+def test_fixed_mode_caps_each_event_at_12h(monkeypatch):
+    """备选口径（VENUE_CLUSTER_CHAIN = False）：首条起 12 小时一件，满 12 小时后的报道开新窗口。"""
+    monkeypatch.setattr(N, "VENUE_CLUSTER_CHAIN", False)
+    monkeypatch.setattr(bb, "VENUE_CLUSTER_CHAIN", False)
     hist = ne.history(_stream(every_h=6))
     sec = [e for e in hist["events"] if e["target"] == "@binance" and e["category"] == "security"]
     assert all(N._t(e["until_utc"]) - N._t(e["received_utc"]) <= timedelta(hours=12) for e in sec)
@@ -107,7 +110,8 @@ def test_history_and_merge_cap_each_event_at_12h():
     assert len(merged) == 70
 
 
-def test_old_history_files_are_capped_by_merge():
+def test_old_history_files_are_capped_by_merge(monkeypatch):
+    monkeypatch.setattr(N, "VENUE_CLUSTER_CHAIN", False)
     """v2.32 生成的旧事件历史：每条报道一个 24 小时事件。框架合并时按新口径处理，不用重新生成。"""
     old = [{"id": str(k), "target": "@binance", "category": "security", "bias": "bearish", "attribution": "rule",
             "received_utc": (T0 + timedelta(hours=k * 8)).isoformat(), "published_utc": (T0 + timedelta(hours=k * 8)).isoformat(),
@@ -117,9 +121,8 @@ def test_old_history_files_are_capped_by_merge():
     assert len(new) == 5 and _blocked_hours(new) == 60                    # 0、16、32、48、64 小时各开一件，各 12 小时
 
 
-def test_chain_mode_blocks_a_continuous_stream_once(monkeypatch):
-    monkeypatch.setattr(N, "VENUE_CLUSTER_CHAIN", True)
-    monkeypatch.setattr(bb, "VENUE_CLUSTER_CHAIN", True)
+def test_chain_mode_blocks_a_continuous_stream_once():
+    """默认口径：五周内每 6 小时一条报道 → 只算一件事，只拦首条起 12 小时。"""
     hist = ne.history(_stream(every_h=6))
     sec = [e for e in hist["events"] if e["target"] == "@binance" and e["category"] == "security"]
     assert len(sec) == 1 and _blocked_hours(sec) == 12
@@ -129,6 +132,14 @@ def test_chain_mode_blocks_a_continuous_stream_once(monkeypatch):
     assert len(bb.venue_events([(T0 + timedelta(hours=h), T0 + timedelta(hours=h + 24), None)
                                 for h in (0, 6, 12, 18, 31)])) == 2
     assert bb.replay(items, T0, T0 + timedelta(days=3))["venue_events"]["@binance:security"] == 2
+
+
+def test_old_history_five_weeks_block_once():
+    old = [{"id": str(k), "target": "@binance", "category": "security", "bias": "bearish", "attribution": "rule",
+            "received_utc": (T0 + timedelta(hours=k * 7)).isoformat(), "published_utc": None,
+            "until_utc": (T0 + timedelta(hours=k * 7 + 24)).isoformat()} for k in range(120)]
+    new = N.merge(old)
+    assert len(new) == 1 and new[0]["reports"] == 120 and _blocked_hours(new) == 12
 
 
 def test_backtest_columns_follow_the_cap():

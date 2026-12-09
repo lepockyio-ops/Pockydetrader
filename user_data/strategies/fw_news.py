@@ -5,7 +5,7 @@
   - news_blocks.json：BlockBeats / Odaily 每 5 分钟写（S03_NEWS_FILE，v2.4 起的守卫文件），按类别换算成同样的事件；
   - 回测：事件历史文件（S03_NEWS_EVENTS_HISTORY，`python -m fwresearch news history` 生成）。
 同一（目标, 类别）30 分钟内的多条合并为一个事件，收到时间取最早的。
-v2.33：交易所级事件（"@交易所"）按“件”合并：后续报道不延长守卫，守卫从第一条报道起最多 12 小时（VENUE_CLUSTER_H，用户设定）。
+v2.33：交易所级事件（"@交易所"）按“件”合并：与上一条相隔不到 12 小时的后续报道都并入同一事件、不延长守卫，守卫从第一条报道起最多 12 小时（VENUE_CLUSTER_H，用户设定）。
 
 配置（freqtrade 配置文件，用户设定；以下是默认值，均为示例值）：
   "fw_news": {
@@ -52,7 +52,7 @@ MERGE_MIN = 30
 #   回测（事件历史文件）与实盘都经过 merge()，旧的历史文件不用重新生成也按新口径合并。
 #   与 fwresearch/blockbeats.py 的同名常量必须一致（测试检查）。
 VENUE_CLUSTER_H = 12
-VENUE_CLUSTER_CHAIN = False
+VENUE_CLUSTER_CHAIN = True                      # 用户选择（2026-12-09）：连续报道都算同一件事
 COLUMNS = ("news_bias", "news_category", "news_event_id", "news_attribution", "news_age_s", "news_venue_risk", "news_macro")
 
 
