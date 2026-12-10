@@ -227,11 +227,13 @@ def align_daily(df: DataFrame, tab: DataFrame, timeframe: str) -> DataFrame:
     """把日线结果对齐到小周期 K 线（列名加 _1d）。与 freqtrade merge_informative_pair 的时点相同：
     D 日的值从 D 日最后一根小周期 K 线（与日线同时收盘）开始可用，之后向前填充。用 merge_asof，小周期数据从哪天开始都能对齐。"""
     from freqtrade.exchange import timeframe_to_minutes
+    # pandas 3：freqtrade 的时间戳是毫秒单位，加 Timedelta 后可能变成微秒；merge_asof 要求两边单位完全一致，统一成纳秒。
     t = tab.copy()
-    t["_avail"] = pd.to_datetime(t["date"], utc=True) + pd.Timedelta(days=1) - pd.Timedelta(minutes=timeframe_to_minutes(timeframe))
+    t["_avail"] = (pd.to_datetime(t["date"], utc=True).dt.as_unit("ns") + pd.Timedelta(days=1)
+                   - pd.Timedelta(minutes=timeframe_to_minutes(timeframe))).dt.as_unit("ns")
     t = t.drop(columns=["date"]).sort_values("_avail")
     t.columns = [c if c == "_avail" else f"{c}_1d" for c in t.columns]
-    left = pd.DataFrame({"_d": pd.to_datetime(df["date"], utc=True), "_i": np.arange(len(df))}).sort_values("_d")
+    left = pd.DataFrame({"_d": pd.to_datetime(df["date"], utc=True).dt.as_unit("ns"), "_i": np.arange(len(df))}).sort_values("_d")
     m = pd.merge_asof(left, t, left_on="_d", right_on="_avail", direction="backward")
     m = m.sort_values("_i").drop(columns=["_d", "_i", "_avail"])
     m.index = df.index
