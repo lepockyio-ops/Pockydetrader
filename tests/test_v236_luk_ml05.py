@@ -193,3 +193,20 @@ def test_short_time_exit_and_trail():
     t, now = trade(short=True, min_rate=97, days=1)
     row = pd.Series({"d_ema9_1d": 99.0, "d_adr_1d": 0.04})
     assert s.strategy_exit(DN, t, now, 99.0 * 1.01 + 0.01, row) == "ml05_trail_ema9_short"
+
+
+def test_freqtrade_millisecond_timestamps_ml05():
+    """回归：走 freqtrade 的 ohlcv_to_dataframe（pandas 3 下 date 为毫秒单位），ML05 不能崩，且结果和纳秒数据一致。"""
+    from test_v235_luk_selection import ft_frame
+    ms_data = {p: ft_frame(d, "1d") for p, d in UNIVERSE.items()}
+    e9 = last_daily(UP)["d_ema9"]
+    df = bars(e9)
+    df_ms = ft_frame(df, "5m")
+    assert str(df_ms["date"].dtype).startswith("datetime64[ms")
+    cfg = {"luk_selection": {"enabled": True, "potent": {"top_pct": 20}}}
+    ref = run(strat(cfg), df, UP)
+    got = run(strat(cfg, ms_data), df_ms, UP)
+    for col in ("enter_long", "enter_short", "fw_stop", "d_ema9"):
+        if col in ref:
+            pd.testing.assert_series_equal(got[col].reset_index(drop=True), ref[col].reset_index(drop=True),
+                                           check_dtype=False, check_names=False)
