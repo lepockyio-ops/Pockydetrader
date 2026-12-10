@@ -227,3 +227,27 @@ def test_populate_entry_trend_calls_selection(monkeypatch):
     df["support"], df["stop_low"], df["stop_high"] = 100.0, 99.0, 101.0
     s.populate_entry_trend(df, {"pair": "AAA/USDT:USDT"})
     assert seen == ["AAA/USDT:USDT"]
+
+
+# ------------------------------------------------------------------ pandas 3 + freqtrade 真实时间戳（毫秒单位）
+def ft_frame(df: pd.DataFrame, tf: str) -> pd.DataFrame:
+    """走 freqtrade 自己的 K 线转换（ohlcv_to_dataframe），得到和回测 / 前视检查完全相同的列类型（date 为毫秒单位）。"""
+    from freqtrade.data.converter import ohlcv_to_dataframe
+    raw = [[int(pd.Timestamp(r.date).timestamp() * 1000), r.open, r.high, r.low, r.close, r.volume] for r in df.itertuples()]
+    out = ohlcv_to_dataframe(raw, tf, "X/USDT:USDT", fill_missing=False, drop_incomplete=False)
+    return out.drop(columns=[c for c in out.columns if c not in df.columns])
+
+
+def test_freqtrade_millisecond_timestamps_do_not_crash_and_match():
+    """回归：pandas 3 下 freqtrade 的 date 是 datetime64[ms]，日线加 Timedelta 后变成 us，merge_asof 曾因单位不同报 MergeError。"""
+    ms_data = {p: ft_frame(d, "1d") for p, d in UNIVERSE.items()}
+    UP = "AAA/USDT:USDT"
+    assert str(ms_data[UP]["date"].dtype).startswith("datetime64[ms")
+    h = hourly()
+    h_ms = ft_frame(h, "1h")
+    assert str(h_ms["date"].dtype).startswith("datetime64[ms")
+    a = strat(LOOSE)._apply_selection(signals(h), UP)
+    b = strat(LOOSE, ms_data)._apply_selection(signals(h_ms), UP)
+    assert b["enter_long"].eq(1).all()
+    pd.testing.assert_series_equal(a["enter_long"], b["enter_long"])
+    pd.testing.assert_series_equal(a["fw_priority"], b["fw_priority"])
