@@ -36,8 +36,7 @@
 未实现（freqtrade 回测不支持，结论里要写明）：跳空、资金费 × 2、未成交与排队。
 
 环境变量：S03_FT_CONFIG（默认 user_data/config.json）、S03_FT_EXTRA_CONFIG（本机专属的附加配置，如代理证书，不进仓库）、
-          FW_STRATEGY、FW_STRATEGY_PATH、S03_RESEARCH_EVENTS（历史事件文件，默认 research/events_history.json，
-          由 s03ft events --history --out research/events_history.json 生成）。
+          FW_STRATEGY、FW_STRATEGY_PATH。
 """
 from __future__ import annotations
 
@@ -59,7 +58,6 @@ import trade_risk  # noqa: E402  逐笔初始风险与 R：研究与复盘同一
 ROOT = Path("research")
 RES = ROOT / "results"
 CONFIG = os.environ.get("S03_FT_CONFIG", "user_data/config.json")
-EVENTS = Path(os.environ.get("S03_RESEARCH_EVENTS", str(ROOT / "events_history.json")))
 VARIANTS = {                                    # 方案 → (框架参数覆盖, freqtrade 额外参数)
     "base": ({}, []),
     "stop_floor": ({"stop_min_mode": "floor"}, []),
@@ -70,7 +68,7 @@ VARIANTS = {                                    # 方案 → (框架参数覆盖
     # v2.19：挂单模式（maker / limit）的成交压力——挂单价往更难成交的方向挪 0.1 个百分点（示例值），近似“价格要穿过挂单价才成交”
     "fillthru": ({"research_limit_penetration_pct": 0.1}, []),
 }
-FINGERPRINT_ENV = ("S03_PAIRS_OVERLAY", "S03_EVENT_CALENDAR_GUARD", "FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG", "S03_RESEARCH_EVENTS",
+FINGERPRINT_ENV = ("S03_PAIRS_OVERLAY", "FW_STRATEGY", "FW_STRATEGY_PATH", "S03_FT_CONFIG", "S03_FT_EXTRA_CONFIG",
                    "S03_TIMEFRAME_DETAIL", "S03_LIVE_CONFIG", "S03_NEWS_EVENTS_HISTORY")
 
 
@@ -262,7 +260,7 @@ def fingerprint() -> dict:
 
     code = fingerprint_files()
     nh = os.environ.get("S03_NEWS_EVENTS_HISTORY") or ""
-    parts = {"code": _sha(code), "config": resolved_config_hash(), "events": _sha([EVENTS]) if EVENTS.exists() else "none",
+    parts = {"code": _sha(code), "config": resolved_config_hash(),
              "news_history": _sha([Path(nh)]) if nh and Path(nh).exists() else "none",
              "data": data_hash(),
              "versions": f"freqtrade {freqtrade.__version__}; python {platform.python_version()}; pandas {pandas.__version__}; numpy {numpy.__version__}",
@@ -512,9 +510,8 @@ def research_env(variant: str, risk_log: Path | None = None) -> dict:
     overrides, _ = VARIANTS[variant]
     env = {**os.environ, "S03_RESEARCH_OVERRIDES": json.dumps(overrides) if overrides else "",   # base 不继承外部环境
            "S03_RISK_LOG": str(risk_log) if risk_log else "",                         # 每笔初始风险的旁路记录（v2.11）
-           "S03_EVENTS_REQUIRED": "0", "S03_NEWS_FILE": "", "S03_NEWS_EVENTS_FILE": "",   # 实时新闻文件回测不用；
-           "S03_NEWS_EVENTS_HISTORY": os.environ.get("S03_NEWS_EVENTS_HISTORY", ""),     # 回测用事件历史（v2.22）
-           "S03_EVENTS_FILE": str(EVENTS) if EVENTS.exists() else ""}
+           "S03_NEWS_FILE": "", "S03_NEWS_EVENTS_FILE": "",                              # 实时新闻文件回测不用；
+           "S03_NEWS_EVENTS_HISTORY": os.environ.get("S03_NEWS_EVENTS_HISTORY", "")}     # 回测用事件历史（v2.22）
     return env
 
 
@@ -530,7 +527,7 @@ def run_freqtrade(variant: str, timerange: str, pairs: list[str] | None, outdir:
     risk_log = outdir / "risk.jsonl"
     risk_log.unlink(missing_ok=True)
     r = subprocess.run(cmd, env=research_env(variant, risk_log), capture_output=True, text=True)
-    info = {"cmd": " ".join(cmd), "events_file": str(EVENTS) if EVENTS.exists() else None, "risk_log": str(risk_log)}
+    info = {"cmd": " ".join(cmd), "risk_log": str(risk_log)}
     if r.returncode != 0:
         return {**info, "status": "error", "stderr_tail": r.stderr[-1500:]}, None
     from freqtrade.data.btanalysis import load_backtest_data
@@ -661,13 +658,10 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
         if req.get("uses_news"):
             res["data_gaps"] += news_history_gaps(timerange)
             res["news_notes"] = news_history_notes()
-        if os.environ.get("S03_EVENT_CALENDAR_GUARD") != "1":       # v2.25：日历守卫默认关闭，宏观事件由新闻守卫处理
-            nh = os.environ.get("S03_NEWS_EVENTS_HISTORY", "")
-            res.setdefault("news_notes", [])
-            if not (nh and Path(nh).exists()):
-                res["news_notes"].append("没有新闻事件历史：回测里没有宏观发布守卫（实盘在快讯确认的 CPI、非农、议息等前后不开仓）")
-        elif not EVENTS.exists():
-            res["data_gaps"].append("没有历史事件文件：回测里没有事件窗口（实盘会在事件前 2 小时到后 1 小时拒绝开仓）")
+        nh = os.environ.get("S03_NEWS_EVENTS_HISTORY", "")              # 宏观事件只由新闻守卫处理（v2.37 删除官方日历）
+        res.setdefault("news_notes", [])
+        if not (nh and Path(nh).exists()):
+            res["news_notes"].append("没有新闻事件历史：回测里没有宏观发布守卫（实盘在快讯确认的 CPI、非农、议息等前后不开仓）")
 
 
 # 数据缺口判定（v2.8，示例值）：(最长允许的缺口 = 周期 × 倍数, 至少多长才算, 缺失比例上限)
@@ -989,7 +983,7 @@ def main() -> int:
             (["--trial-sharpe-std", a.trial_sharpe_std] if a.trial_sharpe_std else [])
         return subprocess.run(args).returncode
     if a.cmd == "g0":
-        env = {**os.environ, "S03_EVENTS_REQUIRED": "0"}
+        env = {**os.environ}
         rc = 0
         for sub_cmd in (["lookahead-analysis"], ["recursive-analysis", "--startup-candle", "199", "400", "999"]):
             cmd = [freqtrade_bin(), *sub_cmd, *config_args(), *strategy_args(), "--timerange", a.timerange]

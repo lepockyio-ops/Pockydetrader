@@ -1,13 +1,12 @@
 """s03ft：S03 freqtrade 流程的统一命令行（OpenClaw agent 通过它执行全部操作）。
 
   s03ft doctor [--json]                       环境自检（部署后、每日例行都可运行）
-  s03ft status [--json]                       服务状态、代理状态、事件文件新鲜度、最新复盘指标
-  s03ft daily [--json]                        每日例行：更新事件日历 → 导出复盘数据 → 汇总（给 s03-ops）
+  s03ft status [--json]                       服务状态、代理状态、财报日历新鲜度、最新复盘指标
+  s03ft daily [--json]                        每日例行：导出复盘数据 → 更新美股财报日历 → 汇总（给 s03-ops）
   s03ft svc start|stop|restart freqtrade|monitor|gate
-  s03ft job events|export                     运行一次性任务
+  s03ft job export|equity-events              运行一次性任务
   s03ft logs freqtrade|monitor|gate           最近 200 行日志
   s03ft gate status | gate pause <原因>       白名单代理：查看状态 / 暂停新开仓
-  s03ft events build --out FILE [--history]   从美联储、BLS、BEA 官方日程生成事件文件
   s03ft research plan|run|verify|aggregate|portfolio|portfolio-verify|verdict|g0 [参数…]   研究矩阵与组合回测（freqtrade）
   s03ft lab factors|stats|matrix|idea [参数…]  研究前端：筛因子、统计检验、想法登记簿（docs/RESEARCH_LAB.md）
   s03ft lab vt-check [--vt-bin DIR]           Vibe-Trading 安装自检（默认 /opt/s03/vt-venv/bin）
@@ -19,7 +18,6 @@
 环境变量：
   S03FT_HOME        代码目录（默认：本包所在仓库）
   S03FT_INBOX       复盘收件目录（默认 /srv/s03-review/inbox）
-  S03_EVENTS_FILE   事件文件（默认 /var/lib/s03-events/events.json）
   S03_GATE_URL      白名单代理（默认 http://127.0.0.1:8765）
   S03_GATE_TOKEN_FILE  代理 token 文件（默认 /etc/s03/openclaw/gate.token）
   S03FT_DRY_RUN=1   只打印将执行的系统命令，不执行（测试用）
@@ -40,13 +38,12 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("S03FT_HOME") or Path(__file__).resolve().parents[1])
 INBOX = Path(os.environ.get("S03FT_INBOX", "/srv/s03-review/inbox"))
-EVENTS = Path(os.environ.get("S03_EVENTS_FILE", "/var/lib/s03-events/events.json"))
 EQUITY_EVENTS = Path(os.environ.get("S03_EQUITY_EVENTS_FILE", "/var/lib/s03-events/equity_events.json"))   # v2.30
 GATE_URL = os.environ.get("S03_GATE_URL", "http://127.0.0.1:8765")
 GATE_TOKEN_FILE = os.environ.get("S03_GATE_TOKEN_FILE", "/etc/s03/openclaw/gate.token")
 
 UNITS = {"freqtrade": "s03-freqtrade.service", "monitor": "s03-ft-monitor.service", "gate": "s03-ft-gate.service"}
-JOBS = {"events": "s03-events.service", "export": "s03-ft-export.service", "equity-events": "s03-equity-events.service"}
+JOBS = {"export": "s03-ft-export.service", "equity-events": "s03-equity-events.service"}
 SYSTEMCTL, JOURNALCTL, SUDO = "/usr/bin/systemctl", "/usr/bin/journalctl", "/usr/bin/sudo"
 EVENTS_MAX_AGE_H = 72
 
@@ -128,22 +125,6 @@ def news_info(path: Path = NEWS_FILE) -> dict:
         sources = {}
     return {"status": status, "file": str(path), "sources": sources,
             "blocks": [{k: b[k] for k in ("target", "category", "until_utc", "title")} for b in blocks]}
-
-
-def events_info(path: Path = EVENTS) -> dict:
-    if not path.exists():
-        return {"ok": False, "path": str(path), "error": "事件文件不存在（交易程序会拒绝新开仓）"}
-    age_h = (time.time() - path.stat().st_mtime) / 3600
-    try:
-        d = json.loads(path.read_text("utf-8"))
-    except ValueError:
-        return {"ok": False, "path": str(path), "error": "事件文件不是有效 JSON"}
-    upcoming = [e for e in d.get("events", []) if e.get("time_utc", "") >= time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
-    return {"ok": age_h <= EVENTS_MAX_AGE_H and bool(d.get("ok", False)), "age_hours": round(age_h, 1),
-            "sources": {k: {"ok": v.get("ok"), "issues": v.get("issues")} for k, v in d.get("sources", {}).items()},
-            "next_events": [{"time_utc": e["time_utc"], "kind": e["kind"]} for e in upcoming[:6]],
-            "changes": [{"type": c["type"], "kind": c["kind"], "time_utc": c["time_utc"],
-                         "old_time_utc": c.get("old_time_utc")} for c in d.get("changes", [])]}
 
 
 def equity_events_info(path: Path = EQUITY_EVENTS) -> dict:
@@ -334,7 +315,7 @@ def cmd_doctor(a) -> int:
 
         for e in testnet.EXCHANGES:
             testnet.config_checks(add, testnet.config_path(HOME, e), HOME)
-    for f in ("monitor/events_calendar.py", "monitor/run_monitor.py", "research/matrix.py"):
+    for f in ("monitor/run_monitor.py", "research/matrix.py"):
         add(f"{f} 存在", (HOME / f).exists())
     if not a.research:
         cfg = Path("/etc/s03/ft-config.json")
@@ -349,15 +330,9 @@ def cmd_doctor(a) -> int:
         add("/etc/s03 下的密钥文件对当前用户不可读", not os.access("/etc/s03/ft-trader.env", os.R_OK),
             "可读则说明权限配置错误" if os.access("/etc/s03/ft-trader.env", os.R_OK) else "")
         add("代理 token 可读", os.access(GATE_TOKEN_FILE, os.R_OK), GATE_TOKEN_FILE)
-        cal = os.environ.get("S03_EVENT_CALENDAR_GUARD") == "1"    # v2.25：官方日历守卫可选（默认关闭，宏观事件由新闻守卫处理）
-        extra = {"events-timer": "s03-events.timer"} if cal else {}
-        for k, u in {**UNITS, **extra, **{"heartbeat-timer": "s03-heartbeat.timer"}}.items():
+        for k, u in {**UNITS, **{"heartbeat-timer": "s03-heartbeat.timer"}}.items():
             st = unit_state(u)
             add(f"{u} 运行中", st == "active" or st.startswith("unknown"), st)
-        if cal:
-            ev = events_info()
-            add("事件文件新鲜（≤ 72 小时）且各来源正常", ev.get("ok"), json.dumps(ev.get("sources") or ev.get("error"),
-                                                                       ensure_ascii=False)[:300])
     ok = all(c["ok"] for c in checks)
     text = "\n".join(f"{'✓' if c['ok'] else '✗'} {c['check']}  {c['detail']}" for c in checks)
     return emit({"ok": ok, "checks": checks}, a.json, text + f"\n\n{'全部通过' if ok else '有未通过项'}")
@@ -365,7 +340,7 @@ def cmd_doctor(a) -> int:
 
 def cmd_status(a) -> int:
     obj = {"ok": True, "strategy": strategy_info(), "services": {k: unit_state(u) for k, u in UNITS.items()},
-           "gate": gate_call("status"), "events": events_info(), "equity_events": equity_events_info(),
+           "gate": gate_call("status"), "equity_events": equity_events_info(),
            "news_guard": news_info(), "metrics": metrics_info(), "alerts_24h": alerts_24h()}
     obj["ok"] = all(v == "active" for v in obj["services"].values() if not v.startswith("unknown"))
     return emit(obj, True)
@@ -399,36 +374,23 @@ def cmd_gate(a) -> int:
 
 def cmd_daily(a) -> int:
     steps = {"services_before": {k: unit_state(u) for k, u in UNITS.items()}}
-    steps["events_job"] = run([SUDO, "-n", SYSTEMCTL, "start", JOBS["events"]], timeout=900)["rc"]
     steps["export_job"] = run([SUDO, "-n", SYSTEMCTL, "start", JOBS["export"]], timeout=900)["rc"]
     steps["equity_events_job"] = run([SUDO, "-n", SYSTEMCTL, "start", JOBS["equity-events"]], timeout=900)["rc"]
     summary = {"ok": True, "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-               "strategy": strategy_info(), "steps": steps, "gate": gate_call("status"), "events": events_info(),
+               "strategy": strategy_info(), "steps": steps, "gate": gate_call("status"),
                "equity_events": equity_events_info(),
                "metrics": metrics_info(), "alerts_24h": alerts_24h()}
     problems = [k for k, v in steps["services_before"].items() if v not in ("active",) and not v.startswith("unknown")]
-    if steps["events_job"] != 0:
-        problems.append("s03-events 失败（来源异常或格式变化，见 events.sources）")
     if steps["export_job"] != 0:
         problems.append("s03-ft-export 失败")
     if summary["strategy"]["is_template"]:
         problems.append("仍在使用空白策略模板：不会产生任何入场（见 docs/STRATEGY_TEMPLATE.md）")
-    if not summary["events"].get("ok"):
-        problems.append("事件文件不新鲜或有来源异常")
     if steps["equity_events_job"] != 0 or not summary["equity_events"].get("ok"):
         problems.append("美股财报日历更新失败或过期（美股合约的财报窗口可能不生效）")
     summary["problems"] = problems
     summary["ok"] = not problems
     summary["evidence"] = "以上均为程序读取的已核验数据；agent 汇报时不得补充未列出的数字"
     return emit(summary, True)
-
-
-def cmd_events(a) -> int:
-    sys.path.insert(0, str(HOME / "monitor"))
-    from events_calendar import main as ev_main
-
-    args = ["--out", a.out] + (["--history"] if a.history else [])
-    return ev_main(args)
 
 
 def cmd_equity_events(a) -> int:
@@ -544,11 +506,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action", choices=["status", "pause"])
     p.add_argument("reason", nargs="*")
     p.set_defaults(fn=cmd_gate)
-    p = sub.add_parser("events")
-    p.add_argument("sub", choices=["build"])
-    p.add_argument("--out", required=True)
-    p.add_argument("--history", action="store_true")
-    p.set_defaults(fn=cmd_events)
     p = sub.add_parser("equity-events", help="v2.30：美股财报日历（Nasdaq 公开日历，无需 Key）")
     p.add_argument("sub", choices=["build", "pit"], help="build = 抓取 / 回填；pit = 用每日快照合成按当时可见的历史")
     p.add_argument("--out", default=os.environ.get("S03_EQUITY_EVENTS_FILE", "user_data/equity_events.json"))

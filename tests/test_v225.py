@@ -97,12 +97,10 @@ def test_blocks_file_carries_macro_and_framework_blocks(tmp_path):
     assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", now, tag(99.0), "long") is False
 
 
-def test_calendar_guard_is_optional_by_default(tmp_path):
-    s = strat()
-    s.framework_params = {"event_file": str(tmp_path / "missing.json"), "event_file_required": True}
-    ok, reason, times = s._calendar(datetime.now(timezone.utc))
-    assert ok and times == [] and "关闭" in reason                                     # 没有日历文件也不拒绝入场
-    assert F.FW_DEFAULTS["event_calendar_guard"] is False
+def test_official_calendar_guard_removed():
+    """v2.37：官方事件日历守卫已删除，宏观事件只由新闻守卫处理。"""
+    assert not any(k.startswith("event_") for k in F.FW_DEFAULTS)
+    assert not hasattr(F.FrameworkStrategy, "_calendar")
 
 
 def test_columns_mark_macro_window():

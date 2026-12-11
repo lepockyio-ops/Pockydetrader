@@ -9,7 +9,6 @@ Group=s03trader
 WorkingDirectory=/var/lib/s03-ft
 StateDirectory=s03-ft
 EnvironmentFile=/etc/s03/ft-monitor.env
-Environment=S03_EVENTS_FILE=/var/lib/s03-events/events.json
 Environment=S03_FT_MONITOR_DIR=/opt/s03/ft-s03/monitor
 ExecStart=/opt/s03/venv/bin/python /usr/local/lib/s03/s03-ft-export /srv/s03-review/inbox
 TimeoutStartSec=300

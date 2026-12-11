@@ -202,7 +202,7 @@ def cmd_sim(a, home: Path, emit) -> int:
             cmd += ["--strategy-path", a.strategy_path]
         if a.timerange:
             cmd += ["--timerange", a.timerange]
-        env = {**os.environ, "S03_EVENTS_REQUIRED": os.environ.get("S03_EVENTS_REQUIRED", "0")}
+        env = {**os.environ}
         return subprocess.run(cmd, cwd=home, env=env).returncode
     if a.sub == "dryrun":
         cmd = ["freqtrade", "trade", *base]

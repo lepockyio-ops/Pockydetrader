@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,13 +59,12 @@ class FakeTrade:
 def strat(params=None, open_trades=(), signal_rows=None, closed_trades=(), config=None):
     s = S.__new__(S)
     s.config = dict(config or {})
-    s.framework_params = {"event_file_required": False, "event_calendar_guard": True, **(params or {})}   # v2.25：日历守卫默认关闭，这里测它本身
+    s.framework_params = {**(params or {})}
     df = pd.DataFrame(signal_rows or [])
     s.dp = SimpleNamespace(get_analyzed_dataframe=lambda p, tf: (df, None), get_pair_dataframe=lambda p, tf: pd.DataFrame(),
                            runmode=SimpleNamespace(value="dry_run"))
     s.wallets = SimpleNamespace(get_total_stake_amount=lambda: EQUITY)
     F.Trade.get_trades_proxy = staticmethod(lambda is_open=True, **kw: list(open_trades) if is_open else list(closed_trades))
-    F.FrameworkStrategy._events_cache = (None, None)
     return s
 
 
@@ -180,59 +178,10 @@ def test_exceptions_in_entry_checks_reject(monkeypatch):
         logging.disable(logging.NOTSET)
 
 
-# ------------------------------------------------------------------ 事件日历有效性
-def _cal(tmp_path, ok=True, events=None, sources=None, generated=None, horizon=35, name="events.json"):
-    f = tmp_path / name
-    data = {"generated_at": (generated or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "horizon_days": horizon, "ok": ok, "events": events if events is not None else [],
-            "sources": sources if sources is not None else {"fed": {"ok": ok, "count": 1}}}
-    f.write_text(json.dumps(data), "utf-8")
-    return str(f)
-
-
+# ------------------------------------------------------------------ 入场确认
 def _confirm(s, now=None):
     return s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", now or datetime.now(timezone.utc),
                                  tag(98.0), "long")
-
-
-@pytest.mark.parametrize("case", ["ok_false_empty", "all_failed", "failed_no_fallback", "bad_time", "bad_json",
-                                  "missing_file", "no_file_configured", "stale", "horizon"])
-def test_calendar_problems_reject_entry(tmp_path, case):
-    now = datetime.now(timezone.utc)
-    f = {"ok_false_empty": lambda: _cal(tmp_path, ok=False, sources={"fed": {"ok": False, "count": 0}}),
-         "all_failed": lambda: _cal(tmp_path, ok=False, sources={"fed": {"ok": False, "count": 3},
-                                                                  "bls": {"ok": False, "count": 2}}),
-         "failed_no_fallback": lambda: _cal(tmp_path, ok=False, sources={"fed": {"ok": True, "count": 3},
-                                                                          "bls": {"ok": False, "count": 0}}),
-         "bad_time": lambda: _cal(tmp_path, events=[{"time_utc": "not-a-time"}]),
-         "bad_json": lambda: (tmp_path / "e.json").write_text("{broken", "utf-8") and str(tmp_path / "e.json"),
-         "missing_file": lambda: str(tmp_path / "nope.json"),
-         "no_file_configured": lambda: "",
-         "stale": lambda: _cal(tmp_path),
-         "horizon": lambda: _cal(tmp_path, generated=now - timedelta(days=40)),
-         }[case]()
-    if case == "stale":
-        os.utime(f, (time.time() - 5 * 86400,) * 2)
-    s = strat({"event_file": f, "event_file_required": True})
-    assert _confirm(s, now) is False
-    ok, reason, _ = s._calendar(now)
-    assert not ok and reason
-
-
-def test_calendar_partial_failure_with_fallback_allows(tmp_path):
-    f = _cal(tmp_path, ok=False, sources={"fed": {"ok": True, "count": 8}, "bls": {"ok": False, "count": 5}})
-    s = strat({"event_file": f, "event_file_required": True})
-    assert _confirm(s) is True
-
-
-def test_calendar_window_blocks_and_backtest_mode_never_rejects_on_file_problems(tmp_path):
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    f = _cal(tmp_path, events=[{"time_utc": (now + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")}])
-    s = strat({"event_file": f, "event_file_required": True})
-    assert _confirm(s, now) is False and _confirm(s, now + timedelta(hours=5)) is True
-    bad = _cal(tmp_path, ok=False, sources={"fed": {"ok": False, "count": 0}}, name="bad.json")
-    s2 = strat({"event_file": bad, "event_file_required": False})                      # 回测：只用时间，不因文件拒绝
-    assert _confirm(s2, now) is True
 
 
 # ------------------------------------------------------------------ 第 2 批：分批止盈按成交确认；总风险含挂单；缺数据即拒绝
@@ -243,7 +192,7 @@ class TPStrat(S):
 
 def tp_trade():
     s = TPStrat.__new__(TPStrat)
-    s.framework_params = {"event_file_required": False}
+    s.framework_params = {}
     s.wallets = SimpleNamespace(get_total_stake_amount=lambda: EQUITY)
     t = FakeTrade(tag(99.0), 100.0, 10.0)
     t.has_open_orders = False

@@ -149,7 +149,7 @@ def test_sim_backtest_real_freqtrade(tmp_path, e, timerange):
     if os.environ.get("S03_FT_EXTRA_CONFIG"):
         cmd += ["-c", os.environ["S03_FT_EXTRA_CONFIG"]]
     cmd += ["-c", str(ROOT / "tests" / "limits-test.json")]                 # v2.23：风险限制没有默认值（只用于测试的示例值）
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env={**os.environ, "S03_EVENTS_REQUIRED": "0"})
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env={**os.environ})
     assert r.returncode == 0, r.stderr[-2000:]
     from freqtrade.data.btanalysis import load_backtest_data
 

@@ -398,7 +398,6 @@ hyper-trader 用解析后的策略 / 成本 / 风控设置）、依赖版本、�
 **压力方案（每个只改一个因素）**：Pockydetrader 有 `cost2x`（每边 0.19%）、`delay1`（入场推迟一根 K 线，只在回测生效）；
 hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑点）、`funding2x`。`lab matrix --stress auto` 用清单里跑过的压力方案，`cost2x` 必须有。
 **仍未实现（结论里要写明）**：Pockydetrader 的止损额外滑点与跳空、资金费 × 2、未成交与排队；hyper-trader 回放不应用事件窗口与新闻守卫。
-Pockydetrader 回测要用历史事件：`s03ft events build --out research/events_history.json --history`，研究矩阵会自动读取。
 
 ## 命令一览
 

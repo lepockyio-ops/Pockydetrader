@@ -13,7 +13,7 @@
 | `user_data/config.json` | Binance 期货、逐仓、5 个交易对（含 HYPE）、持仓数不限（v2.23）、`fw_limits` 必填、交易所端市价止损、dry_run、`"strategy"`（默认 MartinLukPullback） |
 | `user_data/config-private.example.json` | 密钥与 API 服务器模板（本地调试用） |
 | `user_data/config-test-okx.json` | OKX 配置：本地试跑、或所在地区访问不了 Binance 时下载数据 / 回测用 |
-| `monitor/` | 行情监控与告警、白名单代理、官方事件日历、复盘指标 |
+| `monitor/` | 行情监控与告警、白名单代理、复盘指标 |
 | `research/matrix.py` | 研究矩阵（策略名读配置或 `FW_STRATEGY`） |
 | `s03ft/` | 给 OpenClaw agent 的统一命令行 |
 | `deploy/` | 一键部署、systemd、sudoers、4 个 agent 的工作区与技能 |
