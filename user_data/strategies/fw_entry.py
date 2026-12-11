@@ -14,8 +14,8 @@
 auto 模式下每个信号的下单方式（策略在信号行写，框架写进 enter_tag 的 m=）：
   fw_entry_mode = taker / maker / limit；没写时：有 fw_entry_price → limit，否则 → taker（与 v2.18 及以前相同）。
   写了无效值：拒绝入场。锁定模式（mode 不是 auto）时忽略 fw_entry_mode。
-  只挂 maker 单（post-only）用 freqtrade 自己的 "order_time_in_force": {"entry": "PO"}；freqtrade 2026.11 只在 Binance、Bybit、
-  Bitget 上支持 PO（OKX、Gate、Hyperliquid 只有 GTC / IOC），taker 模式不能配 PO（会被交易所拒单）。
+  只挂 maker 单（post-only）用 freqtrade 自己的 "order_time_in_force": {"entry": "PO"}；freqtrade 2026.11 在本框架接入的交易所里
+  只有 Binance 支持 PO（OKX、Hyperliquid 只有 GTC / IOC），taker 模式不能配 PO（会被交易所拒单）。
 
 挂单价格（做多为例，做空方向相反）：
   - maker：买一价（订单簿取不到时，例如回测，用 freqtrade 给的价格）；
@@ -35,7 +35,7 @@ from __future__ import annotations
 SIGNAL_MODES = ("taker", "maker", "limit")
 MODES = ("auto",) + SIGNAL_MODES
 DEFAULTS = {"mode": "auto", "max_wait_min": 60, "taker_wait_min": 3, "cancel_on_opposite_signal": True, "limit_fallback": "skip"}
-PO_EXCHANGES = ("binance", "bybit", "bitget")       # freqtrade 2026.11 的 order_time_in_force 含 "PO"
+PO_EXCHANGES = ("binance",)       # freqtrade 2026.11 的 order_time_in_force 含 "PO"（Bybit、Bitget 也支持，v2.41 起不再接入）
 
 
 def parse(config: dict) -> dict:

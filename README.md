@@ -6,7 +6,7 @@
 
 | 层 | 作用 |
 |---|---|
-| **信息层** | 取行情；把新闻（EQN 实时、Odaily / BlockBeats 每 5 分钟）分类成币种事件、交易所事件和宏观数据发布；判断行情状态（上涨 / 下跌 / 震荡，v2.35） |
+| **信息层** | 取行情；把新闻（EQN 实时、Odaily 每 5 分钟）分类成币种事件、交易所事件和宏观数据发布；判断行情状态（上涨 / 下跌 / 震荡，v2.35） |
 | **策略层** | 策略类根据行情和新闻给出入场信号、止损价和离场规则 |
 | **风控层** | 逐项检查后按风险定仓、选杠杆：方向、新闻与宏观守卫、美股时段、止损距离、按类别的持仓数（名额按信号优先级分配）、同方向净敞口上限、总在险风险、相关性、总开关 |
 | **交易层** | freqtrade 下单、挂交易所端止损单、处理部分成交，连接回测、模拟盘、官方模拟盘或实盘 |
@@ -55,7 +55,7 @@
 flowchart TB
   subgraph INFO[信息层]
     MD[行情：K 线、标记价、资金费、订单簿]
-    NEWS[新闻：EQN 实时推送 + Odaily / BlockBeats 每 5 分钟]
+    NEWS[新闻：EQN 实时推送 + Odaily 每 5 分钟]
     EV[事件：币种利空 / 利好、交易所事件、宏观数据发布、个股事件]
     RG[行情状态：上涨 / 下跌 / 震荡（BTC 日线）]
   end
@@ -144,7 +144,6 @@ flowchart TB
 | 网络 | 能访问交易所 API。访问不了 Binance 时，本地试跑用 `user_data/config-test-okx.json`（OKX 公开数据） | 是 |
 | 交易所 API Key | 只勾选“读取”和“合约交易”，**不开提现**，限制服务器 IP；dry-run 阶段不需要 | 上线时 |
 | OpenClaw | 2026.10.8；需要 Node ≥ 24.22.1 或 ≥ 26.12.1 | 部署时 |
-| Vibe-Trading | `vibe-trading-ai==0.1.18`，独立虚拟环境 | 可选 |
 
 **密钥规则**：交易所 Key 只放在服务器上 root 0600 的 `/etc/s03/ft-trader.env`。不写进仓库，也不贴进任何聊天（包括发给 AI）。
 
@@ -169,14 +168,12 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | `user_data/config.json`（部署后是 `/etc/s03/ft-config.json`） | `strategy`、`fw_limits`、`fw_risk_scaling`、`pairlists`（全市场与流动性过滤）、`pair_blacklist`、`fw_trade_direction` / `fw_pair_directions`、`fw_entry`、`fw_news`、`fw_kill_switch`、`fw_asset_classes`、`max_open_trades`、`dry_run` | 你 |
 | `user_data/strategies/<策略>.py` | 交易规则；`framework_params` 覆盖框架参数 | 你 |
 | `user_data/config-sim-*.json` | 本机模拟与回测（Binance / OKX / Hyperliquid，只用公开行情） | 你 |
-| `user_data/config-testnet-*.json` | 交易所官方模拟盘（Binance / Bybit / Bitget / OKX Demo Trading、Gate TestNet、Hyperliquid testnet） | 你 |
+| `user_data/config-testnet-*.json` | 交易所官方模拟盘（Binance / OKX Demo Trading、Hyperliquid testnet） | 你 |
 | `/etc/s03/ft-trader.env` | 交易所 API Key、freqtrade API 账号 | 只能是你 |
 | `/etc/s03/testnet-<交易所>.env` 或 `~/.config/s03/testnet-<交易所>.env` | 官方模拟盘凭据，权限 600 | 只能是你 |
-| `/etc/s03/blockbeats.env` | BlockBeats API Key（只放这一个） | 你 |
 | `/etc/s03/heartbeat.env` | 外部心跳地址 | 你 |
 | `monitor/monitor.toml`（由 `monitor.example.toml` 复制） | 告警阈值、重点盯行情的交易对（止损缺失、部分成交等持仓类告警覆盖全部持仓） | 你 |
-| OpenClaw 配置（合并 `deploy/openclaw/openclaw.s03.json5`） | hooks token、模型 id、Vibe-Trading 开关 | 你 |
-| `/etc/s03/vibe-trading.env` | 只放大模型配置，绝不放交易所密钥 | 你 |
+| OpenClaw 配置（合并 `deploy/openclaw/openclaw.s03.json5`） | hooks token、模型 id | 你 |
 
 **交易对范围**：配置的 `pairlists` 决定，freqtrade 运行时每 30–60 分钟重新计算。
 
@@ -354,13 +351,14 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）�
 |---|---|---|---|
 | [方程式新闻 EQN](https://eqn.news/api-docs) | WebSocket 推送（主频道）+ REST 每 5 秒轮询全部频道（`s03-news-eqn` 常驻服务） | 免费、不需要密钥；全部公开接口合计每 10 秒 30 次 | 实时事件：快讯、交易所公告、币种标签 |
 | [Odaily](https://www.odaily.news/) | 公开快讯接口，每 5 分钟（`s03-news.timer`） | 免费 | 周期采集；历史可回填到 2018 年 |
-| [BlockBeats](https://www.theblockbeats.info/) | REST，每 5 分钟 | 付费会员、API Key | 周期采集；另有 ETF 资金流、稳定币、持仓量等研究数据 |
+
+BlockBeats 已在 v2.41 删除（付费接口，已停用；用户决定 2026-12-11）。存档里以前的 BlockBeats 快讯照常读取。
 
 EQN 的正文是自动抓取和机器翻译，可能不准确。EQN 没有公开的使用条款，是否允许自动交易用途未知。
 
 ### 事件分类
 
-快讯按句子分类成事件，写进事件文件：EQN 写 `news_events.json`，Odaily / BlockBeats 写 `news_blocks.json`。
+快讯按句子分类成事件，写进事件文件：EQN 写 `news_events.json`，Odaily 写 `news_blocks.json`。
 
 | 事件 | 判定 | 方向倾向 |
 |---|---|---|
@@ -547,7 +545,7 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
   - 价格先穿过计划止损；
   - 出现反向信号；
   - 入场检查会拒绝的情况。
-- **只挂 maker 单**：设 `"order_time_in_force": {"entry": "PO"}`，只在 Binance、Bybit、Bitget 可用，并且只能配锁定的 maker / limit 方式。
+- **只挂 maker 单**：设 `"order_time_in_force": {"entry": "PO"}`，在接入的交易所里只有 Binance 可用，并且只能配锁定的 maker / limit 方式。
 - **回测会高估挂单成交**，所以研究流程把成交压力 `fillthru` 列为挂单策略的必需项。
 
 ### 止损与离场
@@ -555,7 +553,7 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
 - **交易所端止损单**（按绝对价格）。实盘开着交易所端止损时，交易所上没有挂着的止损单就不算止损生效：
   - 价格穿过框架止损：立即市价离场；
   - 止损单缺失超过 60 秒：以 `fw_no_exchange_stop` 市价离场（示例值）。
-- **止损单类型**：Hyperliquid、Gate 用限价止损（交易所限制），其他用市价止损。
+- **止损单类型**：Hyperliquid 用限价止损（交易所限制），其他用市价止损。
 - **分批止盈**：用市价减仓（`take_profit_legs`）。freqtrade 每笔交易同一时刻只能有一张离场挂单和一张止损单，所以不支持多段止盈同时挂在交易所。
 
 ### 交易所
@@ -565,9 +563,8 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
 | Binance USDⓈ-M | ✓ | Demo Trading | 本环境访问受限（451），下单流程未实测 |
 | OKX | ✓ | Demo Trading（请求头切换） | 含股票永续 |
 | Hyperliquid | ✓ | testnet | USDC 结算；交易所端止损只支持限价；K 线只能取最近 5000 根 |
-| Bybit | — | Demo Trading | 本环境返回 403，未实测 |
-| Bitget | — | Demo Trading（请求头切换） | 含 RWA 合约 |
-| Gate | — | TestNet | 测试网域名 `api-testnet.gateapi.io` |
+
+Bybit、Bitget、Gate 的模拟盘配置在 v2.41 删除（用户决定 2026-12-11）。其他交易所要接入时，参照 OKX 的配置和 `fw_venue.RULES` 加规则并补测试。
 
 交易对：所有配置都是全市场加流动性过滤（24 小时成交额 ≥ 500 万、上线 ≥ 30 天、价差 ≤ 0.3%，示例值；Hyperliquid 没有买卖价，不用价差过滤）。回测前用 `s03ft pairs freeze`（或模拟配置的 `s03ft sim pairs`）存成固定列表；现在满足条件的币拿去回测过去，有幸存者偏差。官方模拟盘的成交量是模拟出来的，按成交额过滤没有意义，改用下面的交易对体检。
 
@@ -595,7 +592,7 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
 
 **安全设计**：
 - 配置里不写凭据；凭据文件权限必须是 600，只接受该交易所需要的变量；运行时清掉外部的 `FREQTRADE__*` 环境变量。
-- `fw_testnet_only`：启动和每次入场前核对 freqtrade 实际建好的接口对象，只要有一个地址不是测试环境，或开了 WebSocket，就拒绝。OKX、Bitget 另查模拟盘请求头开关。
+- `fw_testnet_only`：启动和每次入场前核对 freqtrade 实际建好的接口对象，只要有一个地址不是测试环境，或开了 WebSocket，就拒绝。OKX 另查模拟盘请求头开关。
 - 每个交易所用单独的数据库。
 
 **限制**：测试环境是独立市场，价格与成交量和主网不同，适合检验执行流程，不适合评估收益。各交易所的下单流程都没有用真实凭据实测过。
@@ -643,7 +640,7 @@ critical 告警总是转给 OpenClaw；其余按每小时上限转发。
 ### 部署到服务器、交给 OpenClaw 运营
 
 ```bash
-sudo bash deploy/install.sh [--with-news] [--with-vibe-trading]   # 可重复运行；不覆盖已有密钥与配置
+sudo bash deploy/install.sh [--with-news]                        # 可重复运行；不覆盖已有密钥与配置
 sudo editor /etc/s03/ft-trader.env                                  # 交易所 API Key（不开提现、限制 IP）
 sudo editor /etc/s03/ft-config.json                                 # 确认 strategy、fw_limits 等交易条件
 openclaw config patch --file /etc/s03/openclaw-templates/openclaw.s03.json5 --dry-run
@@ -653,7 +650,7 @@ sudo systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade      # 首次启�
 sudo -u openclaw s03ft doctor
 ```
 
-新闻服务：`s03-news.timer`（Odaily + BlockBeats，需要在 `/etc/s03/blockbeats.env` 填 Key），`s03-news-eqn`（EQN，不需要密钥）。
+新闻服务：`s03-news.timer`（Odaily），`s03-news-eqn`（EQN），都不需要密钥。
 
 4 个 agent 的分工与安全边界见 [`OPENCLAW.md`](OPENCLAW.md) 与 [`deploy/README.md`](deploy/README.md)。
 
@@ -688,12 +685,8 @@ python -m fwresearch idea move --id I-… --to approved --reason "已审阅报�
 - **数据缺口**：缺 1 分钟撮合数据、新闻策略缺事件历史时，判定最多“证据不足”。
 - **判定标准**：G0–G9 写在 `docs/STRATEGY_TEMPLATE.md`，统计检验（Deflated Sharpe、PBO 等）见 `docs/RESEARCH_LAB.md`。
 
-**可选：Vibe-Trading 找想法。** 通过白名单代理 `mcp-guard` 接给研究 agent：
-- 只放行 26 个研究工具；
-- 拒绝交易与写文件类工具；
-- 不传交易所密钥。
-
-安装用 `sudo bash deploy/install.sh --with-vibe-trading`，自检用 `s03ft lab vt-check`。Vibe-Trading 只用于找想法，上线证据以 freqtrade 回测为准。
+Vibe-Trading 已在 v2.41 删除（用户决定 2026-12-11）：它的因子库在本框架数据上没有因子通过 FDR，回测口径也不能作为上线证据。
+从它移植的统计检验（Bootstrap、Deflated Sharpe、PBO 等）保留在 `fwresearch/`，出处见 `fwresearch/NOTICE.md`。
 
 ## 12. 命令速查
 

@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 import numpy as np
@@ -221,7 +220,7 @@ def test_funding_factors_skipped_without_funding():
 def test_idea_lifecycle(tmp_path):
     book = IdeaBook(tmp_path / "ideas.jsonl")
     it = book.add("资金费极端后的反转", "资金费 z 值 > 2 后 3 天内收益为负", "多头拥挤被迫平仓",
-                  "样本外 3 日收益不为负或 IC 不显著", "vibe-trading", "goal-123", ["crypto_funding_z12"])
+                  "样本外 3 日收益不为负或 IC 不显著", "agent", "notes/funding.md", ["crypto_funding_z12"])
     assert it.status == "proposed" and it.id.startswith("I-")
     with pytest.raises(ValueError):
         book.move(it.id, "validated", "跳步")
@@ -239,47 +238,8 @@ def test_idea_lifecycle(tmp_path):
     assert book.n_trials() == 1
     with pytest.raises(ValueError):
         book.add("x", "", "m", "f", "agent")
-
-
-# ------------------------------------------------------------------ MCP 白名单代理
-FAKE_MCP = textwrap.dedent("""
-    import json, os, sys
-    for line in sys.stdin:
-        m = json.loads(line)
-        if m.get("method") == "tools/list":
-            tools = [{"name": n} for n in ("factor_analysis", "trading_place_order", "backtest", "write_file", "paper_trade_step")]
-            print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": tools}}), flush=True)
-        elif m.get("method") == "tools/call":
-            env = sorted(k for k in os.environ if "KEY" in k or "SECRET" in k)
-            print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"called": m["params"]["name"], "env": env}}), flush=True)
-""")
-
-
-def test_mcp_guard_filters_and_blocks(tmp_path):
-    fake = tmp_path / "fake_mcp.py"
-    fake.write_text(FAKE_MCP, "utf-8")
-    env = {**os.environ, "FREQTRADE__EXCHANGE__KEY": "x", "FREQTRADE__EXCHANGE__SECRET": "y", "OPENAI_API_KEY": "z",
-           "PYTHONPATH": str(ROOT)}
-    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "trading_place_order", "arguments": {}}},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "factor_analysis", "arguments": {}}}]
-    p = subprocess.run([sys.executable, "-m", "fwresearch", "mcp-guard", "--audit", str(tmp_path / "audit.log"), "--",
-                        sys.executable, str(fake)], input="\n".join(json.dumps(m) for m in msgs) + "\n",
-                       capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=60)
-    out = {m["id"]: m for m in (json.loads(x) for x in p.stdout.splitlines() if x.strip())}
-    assert [t["name"] for t in out[1]["result"]["tools"]] == ["factor_analysis", "backtest"]
-    assert "error" in out[2] and "trading_place_order" in out[2]["error"]["message"]
-    assert out[3]["result"]["called"] == "factor_analysis"
-    assert out[3]["result"]["env"] == ["OPENAI_API_KEY"]                  # 交易所密钥没有传给子进程
-    assert "blocked" in (tmp_path / "audit.log").read_text("utf-8")
-
-
-def test_guard_never_allows_trading_even_if_listed(tmp_path):
-    from fwresearch.mcp_guard import load_allow
-
-    f = tmp_path / "allow.txt"
-    f.write_text("factor_analysis\ntrading_place_order\nwrite_file\n", "utf-8")
-    assert load_allow(str(f)) == frozenset({"factor_analysis"})
+    with pytest.raises(ValueError):                                             # v2.41：Vibe-Trading 已删除，不再接受这个来源
+        book.add("标题", "假设内容", "机制内容", "证伪条件", "vibe-trading")
 
 
 # ------------------------------------------------------------------ 数据与命令行
@@ -354,39 +314,18 @@ def test_cli_end_to_end(tmp_path):
     assert r.returncode == 0 and json.loads(r.stdout)["status"] == "proposed"
 
 
-# ------------------------------------------------------------------ Vibe-Trading 桥接
-def test_npz_frame_roundtrip_without_pickle(tmp_path):
-    from fwresearch.factors.vt_bridge import read_frames, with_derived, write_frames
-
-    p = panel(30, assets=("BTC", "HYPE"))
-    write_frames(tmp_path / "x.npz", {"close": p["close"]})
-    back = read_frames(tmp_path / "x.npz")["close"]
-    assert back.equals(p["close"].astype("float64")) or np.allclose(back.to_numpy(), p["close"].to_numpy())
-    assert list(back.columns) == ["BTC", "HYPE"] and str(back.index.tz) == "UTC"
-    d = with_derived(p)
-    assert {"vwap", "amount"} <= set(d) and "funding" not in d
-
-
-@pytest.mark.skipif(not os.environ.get("VT_PYTHON"), reason="需要已安装的 Vibe-Trading（设置 VT_PYTHON=<vt-venv>/bin/python）")
-def test_vibe_trading_integration_vt_check():
-    """真实安装上的端到端自检：版本、因子库桥接、MCP 握手、白名单、拒绝交易工具、密钥过滤。"""
-    from fwresearch.vtcheck import run
-
-    res = run(str(Path(os.environ["VT_PYTHON"]).parent))
-    assert res["ok"], json.dumps(res["checks"], ensure_ascii=False)
-
-
-# ------------------------------------------------------------------ BlockBeats 新闻
+# ------------------------------------------------------------------ 新闻规则（news_rules）
 import http.server  # noqa: E402
 import threading  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
-from fwresearch import blockbeats as bb  # noqa: E402
+from fwresearch import news_rules as nr  # noqa: E402
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)
 
 
 def _flash(i, title, minutes_ago=10, content=""):
+    """v2.41 以前的 BlockBeats 快讯格式：存档里还有这种行，规则照常处理。"""
     return {"id": i, "title": title, "content": f"<p>BlockBeats 消息，10 月 29 日，{content or title}</p>", "link": f"https://m.theblockbeats.info/flash/{i}",
             "create_time": str(int((NOW - timedelta(minutes=minutes_ago)).timestamp()))}
 
@@ -417,7 +356,7 @@ def _flash(i, title, minutes_ago=10, content=""):
     ("Bitcoin Core调整安全漏洞披露政策", set()),                                  # 发现 / 披露漏洞不等于被攻击
 ])
 def test_classify_rules(text, expect):
-    assert {(h.target, h.category) for h in bb.classify(text)} == expect
+    assert {(h.target, h.category) for h in nr.classify(text)} == expect
 
 
 @pytest.mark.parametrize("content,expect", [
@@ -440,36 +379,36 @@ def test_classify_rules(text, expect):
     ("", set()),                                                                   # 正文为空不判断
 ])
 def test_classify_uses_body_only(content, expect):
-    assert {(h.target, h.category) for h in bb.classify(content)} == expect
+    assert {(h.target, h.category) for h in nr.classify(content)} == expect
 
 
 def test_title_is_ignored():
     item = {"title": "Hyperliquid 遭黑客攻击", "content": "<p>Odaily星球日报讯 某 DeFi 协议发布季度报告。</p>"}
-    assert bb.classify_item(item) == []                                          # 只看正文，不看标题
+    assert nr.classify_item(item) == []                                          # 只看正文，不看标题
 
 
 def test_parse_time_both_formats():
-    assert bb.parse_time("1769677313") == datetime.fromtimestamp(1769677313, tz=timezone.utc)
-    assert bb.parse_time("2026-10-29 20:00:00") == datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)   # 按北京时间解析
-    assert bb.parse_time("bad") is None and bb.strip_html("<b>A&amp;B</b>  x") == "A&B x"
+    assert nr.parse_time("1769677313") == datetime.fromtimestamp(1769677313, tz=timezone.utc)
+    assert nr.parse_time("2026-10-29 20:00:00") == datetime(2026, 10, 29, 12, 0, tzinfo=timezone.utc)   # 按北京时间解析
+    assert nr.parse_time("bad") is None and nr.strip_html("<b>A&amp;B</b>  x") == "A&B x"
 
 
 def test_blocks_expire_and_only_tighten(tmp_path):
-    items = [bb.normalize(_flash(1, "Hyperliquid 遭黑客攻击", 30), "important", NOW),
-             bb.normalize(_flash(2, "SOL 网络宕机", 60 * 7), "all", NOW),          # 6 小时的封禁已经过期
-             bb.normalize(_flash(3, "BTC 价格创新高", 5), "all", NOW)]
-    blocks = bb.build_blocks(items, NOW)
+    items = [nr.normalize(_flash(1, "Hyperliquid 遭黑客攻击", 30), "important", NOW),
+             nr.normalize(_flash(2, "SOL 网络宕机", 60 * 7), "all", NOW),          # 6 小时的封禁已经过期
+             nr.normalize(_flash(3, "BTC 价格创新高", 5), "all", NOW)]
+    blocks = nr.build_blocks(items, NOW)
     assert {b["target"] for b in blocks} == {"HYPE", "@hyperliquid"}
     g = tmp_path / "news_blocks.json"
-    bb.write_guard(g, blocks, NOW, ok=True)
-    live, st = bb.load_blocks(str(g), NOW + timedelta(minutes=5))
-    assert st == "ok" and bb.blocked("HYPE", "binance", live) and bb.blocked("BTC", "hyperliquid", live)
-    assert bb.blocked("BTC", "binance", live) is None
-    assert bb.load_blocks(str(g), NOW + timedelta(minutes=45))[1] == "stale"      # 过期 → 忽略（不卡交易）
-    assert bb.load_blocks(str(g), NOW + timedelta(minutes=45))[0] == []
-    assert bb.load_blocks(str(tmp_path / "none.json"))[1] == "disabled"
-    assert bb.load_blocks("")[1] == "disabled"
-    live2, _ = bb.load_blocks(str(g), NOW + timedelta(hours=25))
+    nr.write_guard(g, blocks, NOW, ok=True)
+    live, st = nr.load_blocks(str(g), NOW + timedelta(minutes=5))
+    assert st == "ok" and nr.blocked("HYPE", "binance", live) and nr.blocked("BTC", "hyperliquid", live)
+    assert nr.blocked("BTC", "binance", live) is None
+    assert nr.load_blocks(str(g), NOW + timedelta(minutes=45))[1] == "stale"      # 过期 → 忽略（不卡交易）
+    assert nr.load_blocks(str(g), NOW + timedelta(minutes=45))[0] == []
+    assert nr.load_blocks(str(tmp_path / "none.json"))[1] == "disabled"
+    assert nr.load_blocks("")[1] == "disabled"
+    live2, _ = nr.load_blocks(str(g), NOW + timedelta(hours=25))
     assert live2 == [] or True                                                  # 25 小时后文件也已过期
 
 
@@ -480,8 +419,6 @@ def _od(i, title, minutes_ago=10, important=False):
 
 
 class _Mock(http.server.BaseHTTPRequestHandler):
-    seen_keys: list = []
-
     def log_message(self, *a):
         pass
 
@@ -498,22 +435,8 @@ class _Mock(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
-        _Mock.seen_keys.append(self.headers.get("api-key"))
-        if self.headers.get("api-key") != "good-test-key":
-            body = {"status": 101, "message": "Invalid API key", "data": None}
-        elif self.path.startswith("/v1/newsflash"):
-            imp = "/important" in self.path
-            body = {"status": 0, "message": "", "data": {"page": 1, "data": [
-                _flash(10, "Hyperliquid 遭黑客攻击" if imp else "BTC 现货 ETF 净流入"), _flash(11, "ETH 价格")]}}
-        elif self.path.startswith("/v1/data/"):
-            body = {"status": 0, "message": "", "data": [{"date": "2026-10-28", "value": "1"}]}
-        else:
-            body = {"status": -1, "message": "no", "data": None}
-        raw = json.dumps(body).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_response(404)
         self.end_headers()
-        self.wfile.write(raw)
 
 
 @pytest.fixture()
@@ -526,68 +449,84 @@ def mock_api():
 
 
 def test_client_refuses_plain_http_to_remote_hosts():
-    with pytest.raises(bb.BlockBeatsError, match="HTTPS"):
-        bb.BlockBeats("k", base="http://api-pro.theblockbeats.info")
-    with pytest.raises(bb.BlockBeatsError, match="BLOCKBEATS_API_KEY"):
-        bb.BlockBeats("", base="https://api-pro.theblockbeats.info").get("/v1/newsflash")
+    from fwresearch.odaily import Odaily
+
+    with pytest.raises(nr.NewsSourceError, match="HTTPS"):
+        Odaily(base="http://api.odaily.news")
 
 
 def test_collect_archive_guard_and_daily(tmp_path, mock_api):
-    c = bb.BlockBeats("good-test-key", base=mock_api)
-    arch = bb.Archive(tmp_path / "arch")
-    res = bb.collect(c, arch, str(tmp_path / "news_blocks.json"), now=NOW)
-    assert res["ok"] and res["new"] == 4 and res["targets"] == ["@hyperliquid", "HYPE"]
-    again = bb.collect(c, arch, str(tmp_path / "news_blocks.json"), now=NOW + timedelta(minutes=5))
+    from fwresearch.odaily import Odaily
+
+    c = Odaily(base=mock_api)
+    arch = nr.Archive(tmp_path / "arch")
+    res = nr.collect(c, arch, str(tmp_path / "news_blocks.json"), now=NOW)
+    assert res["ok"] and res["new"] == 4 and res["targets"] == ["SOL"]       # 2 条 + 1 条“重要”行 + 1 条交易所公告
+    again = nr.collect(c, arch, str(tmp_path / "news_blocks.json"), now=NOW + timedelta(minutes=5))
     assert again["new"] == 0                                                    # 去重
     lines = (tmp_path / "arch" / "news" / "2026-10.jsonl").read_text("utf-8").splitlines()
     assert len(lines) == 4 and all(json.loads(x)["received_at"] for x in lines)  # 每个（id, 分类）一行
-    rows = bb.daily_counts(arch.iter_all(), ["BTC", "ETH", "HYPE"])
-    assert {r["coin"] for r in rows} == {"BTC", "ETH", "HYPE"}
-    snap = bb.snapshot_data(c, arch, now=NOW)
-    assert snap["ok"] and Path(snap["saved"]).exists()
+    rows = nr.daily_counts(arch.iter_all(), ["BTC", "SOL"])
+    assert {r["coin"] for r in rows} == {"BTC", "SOL"}
 
 
-def test_key_never_leaks_in_errors(mock_api, capsys):
-    c = bb.BlockBeats("secret-should-not-print", base=mock_api)
-    r = bb.check(c)
-    assert not r["ok"] and "101" in r["error"] and "secret-should-not-print" not in json.dumps(r)
+class _Down:
+    """一直失败的来源（模拟接口故障）。"""
+    name = "down"
+    base = "https://example.invalid"
+
+    def latest(self, now, lang=None):
+        raise nr.NewsSourceError("HTTP 503")
+
+    def history_page(self, page):
+        raise nr.NewsSourceError("HTTP 503")
+
+
+def test_check_reports_failure():
+    r = nr.check(_Down())
+    assert not r["ok"] and "503" in r["error"] and r["source"] == "down"
 
 
 def test_two_sources_backup_each_other(tmp_path, mock_api):
     from fwresearch.odaily import Odaily
 
-    arch = bb.Archive(tmp_path / "arch")
+    arch = nr.Archive(tmp_path / "arch")
     g = tmp_path / "news_blocks.json"
-    res = bb.collect([Odaily(base=mock_api), bb.BlockBeats("wrong-key", base=mock_api)], arch, str(g), now=NOW)
-    assert res["ok"] and "blockbeats" in res["error"] and "wrong-key" not in json.dumps(res)   # 一家失败，另一家照常
-    assert res["sources"]["odaily"]["ok"] and not res["sources"]["blockbeats"]["ok"]
+    res = nr.collect([Odaily(base=mock_api), _Down()], arch, str(g), now=NOW)
+    assert res["ok"] and "down" in res["error"]                                 # 一家失败，另一家照常
+    assert res["sources"]["odaily"]["ok"] and not res["sources"]["down"]["ok"]
     assert res["targets"] == ["SOL"]
     data = json.loads(g.read_text("utf-8"))
-    assert data["ok"] and data["blocks"][0]["source"] == "odaily" and set(data["sources"]) == {"odaily", "blockbeats"}
-    assert bb.load_blocks(str(g), NOW + timedelta(minutes=1))[1] == "degraded"   # 一家失败：封禁照常，但状态告警
-    res2 = bb.collect([Odaily(base=mock_api), bb.BlockBeats("good-test-key", base=mock_api)], arch, str(g), now=NOW)
-    assert res2["ok"] and set(res2["targets"]) == {"SOL", "HYPE", "@hyperliquid"}
-    assert bb.load_blocks(str(g), NOW + timedelta(minutes=1))[1] == "ok"
+    assert data["ok"] and data["blocks"][0]["source"] == "odaily" and set(data["sources"]) == {"odaily", "down"}
+    assert nr.load_blocks(str(g), NOW + timedelta(minutes=1))[1] == "degraded"   # 一家失败：封禁照常，但状态告警
+    res2 = nr.collect([Odaily(base=mock_api)], arch, str(g), now=NOW)
+    assert res2["ok"] and res2["targets"] == ["SOL"]
+    assert nr.load_blocks(str(g), NOW + timedelta(minutes=1))[1] == "ok"
+    old = nr.normalize(_flash(10, "Hyperliquid 遭黑客攻击"), "important", NOW)   # v2.41 以前存档里的 BlockBeats 行
+    arch.add([old], NOW)
     rows = list(arch.iter_all())
     assert {r["source"] for r in rows} == {"odaily", "blockbeats"}
     assert any(r["source"] == "odaily" and r["category"] == "important" for r in rows)       # isImportant → “重要”行
-    assert bb.daily_counts(rows, ["SOL"], "blockbeats") == []                                  # 按来源过滤
-    assert bb.daily_counts(rows, ["SOL"], "odaily")[0]["n_risk"] == 1
+    assert nr.daily_counts(rows, ["SOL"], "blockbeats") == []                                  # 按来源过滤
+    assert nr.daily_counts(rows, ["SOL"], "odaily")[0]["n_risk"] == 1
+    with pytest.raises(SystemExit, match="BlockBeats"):                                        # 命令行不再接受 blockbeats
+        from fwresearch.__main__ import _news_clients
+        _news_clients("odaily,blockbeats")
 
 
 def test_backfill_and_replay(tmp_path, mock_api):
     from fwresearch.odaily import Odaily
 
-    arch = bb.Archive(tmp_path / "arch")
-    r = bb.backfill(Odaily(base=mock_api), arch, NOW - timedelta(days=30), sleep=0)
+    arch = nr.Archive(tmp_path / "arch")
+    r = nr.backfill(Odaily(base=mock_api), arch, NOW - timedelta(days=30), sleep=0)
     assert r["added"] == 3 and r["source"] == "odaily"                         # 2 条 + 1 条“重要”行；400 天前的旧闻在 since 之前，不写入
-    again = bb.backfill(Odaily(base=mock_api), arch, NOW - timedelta(days=30), sleep=0)
+    again = nr.backfill(Odaily(base=mock_api), arch, NOW - timedelta(days=30), sleep=0)
     assert again["added"] == 0                                                  # 可重跑，按 id 去重
     rows = list(arch.iter_all())
     assert all(x["backfill"] and x["received_at"] == x["create_time_utc"] for x in rows)
-    rp = bb.replay(rows, NOW - timedelta(days=1), NOW)
+    rp = nr.replay(rows, NOW - timedelta(days=1), NOW)
     assert rp["blocked_pct"]["SOL"] > 0 and rp["hits"][0]["target"] == "SOL"
-    assert bb.check(Odaily(base=mock_api))["ok"]
+    assert nr.check(Odaily(base=mock_api))["ok"]
 
 
 def test_news_factor_alignment(tmp_path):
@@ -600,26 +539,6 @@ def test_news_factor_alignment(tmp_path):
     f = news_factors(str(tmp_path / "n.csv"), close)["news:n_news"]
     assert f.loc["2026-10-05", "BTC"] == 3 and f.loc["2026-10-05", "ETH"] == 0
     assert f.loc["2026-10-04"].isna().all()                                     # 存档开始之前是 NaN，不是 0
-
-
-def test_guard_pass_env_only_for_named_non_exchange_vars():
-    from fwresearch.mcp_guard import child_env
-
-    src = {"PATH": "/bin", "BLOCKBEATS_API_KEY": "k", "FREQTRADE__EXCHANGE__SECRET": "s", "BINANCE_API_KEY": "b",
-           "NODE_USE_ENV_PROXY": "1", "RANDOM": "x"}
-    env = child_env(src, ("BLOCKBEATS_API_KEY", "BINANCE_API_KEY"))
-    assert env.get("BLOCKBEATS_API_KEY") == "k" and "BINANCE_API_KEY" not in env       # 交易所类变量即使点名也不传
-    assert "FREQTRADE__EXCHANGE__SECRET" not in env and "RANDOM" not in env and env["NODE_USE_ENV_PROXY"] == "1"
-    assert "BLOCKBEATS_API_KEY" not in child_env(src)                                   # 不点名就不传
-
-
-def test_blockbeats_allow_file_is_read_only_tools():
-    from fwresearch.mcp_guard import load_allow
-
-    for repo_file in (ROOT / "deploy" / "openclaw" / "blockbeats-mcp.allow",):
-        if repo_file.exists():
-            allow = load_allow(str(repo_file))
-            assert len(allow) == 18 and all(t.startswith(("get_", "search_")) for t in allow)
 
 
 # ------------------------------------------------------------------ 组合约束（交易层近似）

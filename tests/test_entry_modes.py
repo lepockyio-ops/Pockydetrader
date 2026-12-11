@@ -49,8 +49,8 @@ def test_default_is_auto():
     ({**cfg("maker"), "unfilledtimeout": {"entry": 3600, "unit": "seconds"}}, True),
     ({**cfg("taker"), "order_time_in_force": {"entry": "PO"}}, False),         # taker + post-only
     ({**cfg("maker"), "order_time_in_force": {"entry": "PO"}, "exchange": {"name": "okx"}}, False),
-    ({**cfg("maker"), "order_time_in_force": {"entry": "PO"}, "exchange": {"name": "bybit"}}, True),
-    ({**cfg("auto"), "order_time_in_force": {"entry": "PO"}, "exchange": {"name": "bybit"}}, False),   # auto 里有直接成交单
+    ({**cfg("maker"), "order_time_in_force": {"entry": "PO"}, "exchange": {"name": "binance"}}, True),
+    ({**cfg("auto"), "order_time_in_force": {"entry": "PO"}, "exchange": {"name": "binance"}}, False),   # auto 里有直接成交单
     ({**cfg("auto"), "unfilledtimeout": {"entry": 3, "unit": "minutes"}}, False),                        # auto 要能挂满 max_wait
     ({**cfg("taker"), "unfilledtimeout": {"entry": 3, "unit": "minutes"}}, True),
 ])

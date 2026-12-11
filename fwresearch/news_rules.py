@@ -1,21 +1,12 @@
-"""BlockBeats（律动）新闻接入：存档 + 按币种的重大事件守卫。只依赖标准库。
+"""新闻规则：快讯分类、存档、按币种 / 交易所的重大事件守卫（v2.41 由 blockbeats.py 改名）。只依赖标准库。
 
-判断（2026-10-29，见 docs/RESEARCH_LAB.md 的“BlockBeats 接入判断”）：
-- 用途 1，事件守卫：识别跟持仓币或交易所相关的重大事件（被盗、下架、执法、暂停提现、脱锚、宕机、大额解锁），
-  暂停该币新开仓一段时间。**只能收紧，不能放宽**；文件过期时框架忽略它（并告警），官方宏观日历守卫照常生效。
-- 用途 2，存档：从今天起保存快讯（记录我们收到的时间）和市场数据，几个月后再交给筛因子和统计检验。
-- 不做：用新闻情绪调整仓位、杠杆、止损或入场。没有历史数据能证明它有用；新闻发出时价格多半已反应。
+v2.41（用户决定 2026-12-11）：不再接入 BlockBeats（付费接口、已停用）。这里保留的是各新闻来源共用的部分：
+- 分类规则 classify：识别跟持仓币或交易所相关的重大事件（被盗、下架、执法、暂停提现、脱锚、宕机、大额解锁），Odaily 与 EQN 都用它；
+- 存档 Archive、采集 collect、历史回填 backfill、守卫文件 build_blocks / write_guard / load_blocks、回放 replay、每日汇总 daily_counts。
+来源客户端在 odaily.py、eqn.py，接口相同：name、latest(now, lang)、history_page(page)。
 
-为什么不直接用官方库：
-- blockbeats-MCP（官方，MIT，1.0.4）给大模型对话用，返回整段 JSON 文本，不记录收到时间，也没有存档；
-  而且 BASE_URL 写的是 http://（2026-10-29 实测：服务器在 HTTP 上直接返回 200、不跳转 HTTPS），
-  API Key 会明文传输。研究 agent 用它时，安装脚本会改成 https:// 并校验。
-- blockbeats-skill 让 agent 自己执行 curl（等于给 agent 一条往外发数据的通道），
-  还内置了未经验证的买卖规则（如“ETF 单日净流入 > 5 亿美元 → 强烈买入信号”），不符合本框架“未经检验不进策略”的原则。
-  只把它当作接口参考。
-
-本模块直接调用官方 Pro API（https://api-pro.theblockbeats.info，接口与字段按官方文档 apiDoc）。
-API Key 只从环境变量 BLOCKBEATS_API_KEY 读取（服务器上放在 root 0600 的 /etc/s03/blockbeats.env），从不写入日志或输出。
+用途：事件守卫**只能收紧，不能放宽**；文件过期时框架忽略它（并告警）。不做：用新闻情绪调整仓位、杠杆、止损或入场。
+存档里 v2.41 以前的 BlockBeats 快讯（source = blockbeats，或没有 source 字段）照常读取。
 
 关键词规则与封禁时长全部是“示例值”，未经数据验证。
 """
@@ -25,29 +16,16 @@ import html
 import json
 import os
 import re
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-BASE_URL = "https://api-pro.theblockbeats.info"
 CN_TZ = timezone(timedelta(hours=8))
-STATUS_TEXT = {100: "缺少 API Key", 101: "API Key 无效", 102: "API Key 已过期", 103: "请求方法错误", -1: "通用错误"}
 
-# 市场数据接口：每天存一次快照（研究用）
-DATA_ENDPOINTS: dict[str, dict[str, str]] = {
-    "btc_etf": {}, "ibit_fbtc": {}, "stablecoin_marketcap": {}, "compliant_total": {}, "daily_tx": {},
-    "us10y": {"type": "1D"}, "dxy": {"type": "1D"}, "contract": {"dataType": "1D"},
-    "bitfinex_long": {"symbol": "btc", "type": "1D"}, "bottom_top_indicator": {},
-}
-
-
-class BlockBeatsError(RuntimeError):
-    pass
+class NewsSourceError(RuntimeError):
+    """新闻来源请求失败（网络、HTTP、返回格式）。"""
 
 
 class _Strip(HTMLParser):
@@ -79,63 +57,6 @@ def parse_time(raw: Any) -> datetime | None:
             pass
     return None
 
-
-# ======================================================================== 客户端
-class BlockBeats:
-    def __init__(self, api_key: str | None = None, base: str | None = None, timeout: float = 20.0):
-        self._key = api_key if api_key is not None else os.environ.get("BLOCKBEATS_API_KEY", "")
-        self.base = (base or os.environ.get("BLOCKBEATS_BASE_URL") or BASE_URL).rstrip("/")
-        u = urllib.parse.urlparse(self.base)
-        if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost"):
-            raise BlockBeatsError("只允许 HTTPS（API Key 不能明文传输）")
-        self.timeout = timeout
-
-    def _redact(self, s: str) -> str:
-        return s.replace(self._key, "***") if self._key else s
-
-    def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        if not self._key:
-            raise BlockBeatsError("未设置 BLOCKBEATS_API_KEY（在 https://www.theblockbeats.info/apiDoc 申请，放进服务器上的 /etc/s03/blockbeats.env）")
-        url = f"{self.base}{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
-        req = urllib.request.Request(url, headers={"api-key": self._key, "User-Agent": "s03-research/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                body = r.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as e:
-            raise BlockBeatsError(f"HTTP {e.code}（{path}）") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise BlockBeatsError(self._redact(f"网络错误（{path}）：{e}")) from None
-        try:
-            js = json.loads(body)
-        except ValueError:
-            raise BlockBeatsError(f"返回的不是 JSON（{path}）") from None
-        st = js.get("status")
-        if st != 0:
-            raise BlockBeatsError(f"status {st}：{STATUS_TEXT.get(st, '')} {self._redact(str(js.get('message', '')))}".strip())
-        return js.get("data")
-
-    name = "blockbeats"
-
-    def newsflash(self, category: str = "all", size: int = 50, page: int = 1, lang: str = "cn") -> list[dict]:
-        """size 最大 50（2026-10-29 实测：传 100 也只返回 50）；历史可翻到 2020-01（约 3360 页）。"""
-        path = "/v1/newsflash" if category == "all" else f"/v1/newsflash/{category}"
-        data = self.get(path, {"page": page, "size": size, "lang": lang})
-        items = data.get("data") if isinstance(data, dict) else data
-        return list(items or [])
-
-    def latest(self, now: datetime, lang: str | None = None) -> list[dict]:
-        out = []
-        for cat in ("all", "important"):
-            out += [normalize(i, cat, now) for i in self.newsflash(cat, 50, 1, lang or "cn")]
-        return out
-
-    def history_page(self, page: int) -> list[dict]:
-        rows = []
-        for i in self.newsflash("all", 50, page):
-            r = normalize(i, "all", datetime.now(timezone.utc))
-            r["received_at"], r["backfill"] = r["create_time_utc"] or r["received_at"], True
-            rows.append(r)
-        return rows
 
 
 # ======================================================================== 规则（示例值）
@@ -462,7 +383,7 @@ def build_blocks(items: list[dict], now: datetime) -> list[dict]:
 def write_guard(path: str | Path, blocks: list[dict], now: datetime, ok: bool, error: str | None = None,
                 sources: dict | None = None) -> None:
     data = {"generated_at": now.isoformat(), "ok": ok, "error": error, "sources": sources or {},
-            "rules": "fwresearch/blockbeats.py classify v2.5（只看正文；关键词规则与时长均为示例值）", "blocks": blocks}
+            "rules": "fwresearch/news_rules.py classify v2.5（只看正文；关键词规则与时长均为示例值）", "blocks": blocks}
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     _write_atomic(p, data)
@@ -575,7 +496,7 @@ def replay(items, since: datetime, until: datetime) -> dict:
 # ======================================================================== 一轮采集（可多来源）
 def collect(clients, archive: Archive, guard_out: str | None, lang: str | None = None,
             now: datetime | None = None) -> dict:
-    """clients：一个或多个来源（BlockBeats / fwresearch.odaily.Odaily），各自有 name 与 latest(now, lang)。
+    """clients：一个或多个来源（fwresearch.odaily.Odaily / fwresearch.eqn.EQN），各自有 name 与 latest(now, lang)。
     任一来源成功，守卫文件就记 ok（两家互为备份）；失败的来源写进 error 与 sources，`news blocks` 能看到。"""
     now = now or datetime.now(timezone.utc)
     clients = clients if isinstance(clients, (list, tuple)) else [clients]
@@ -585,7 +506,7 @@ def collect(clients, archive: Archive, guard_out: str | None, lang: str | None =
             rows = c.latest(now, lang)
             got += rows
             status[c.name] = {"ok": True, "fetched": len(rows)}
-        except (BlockBeatsError, OSError, ValueError, KeyError, TypeError) as e:
+        except (NewsSourceError, OSError, ValueError, KeyError, TypeError) as e:
             msg = c._redact(str(e)) if hasattr(c, "_redact") else str(e)
             errs.append(f"{c.name}: {msg}")
             status[c.name] = {"ok": False, "error": msg}
@@ -642,18 +563,6 @@ def backfill(client, archive: Archive, since: datetime, sleep: float = 1.0, max_
     return {"source": client.name, "added": added, "oldest": oldest, "next_page": page, "file": str(path)}
 
 
-def snapshot_data(client: BlockBeats, archive: Archive, now: datetime | None = None) -> dict:
-    now = now or datetime.now(timezone.utc)
-    snap: dict[str, Any] = {"received_at": now.isoformat(), "data": {}, "errors": {}}
-    for name, params in DATA_ENDPOINTS.items():
-        try:
-            snap["data"][name] = client.get(f"/v1/data/{name}", params or None)
-        except BlockBeatsError as e:
-            snap["errors"][name] = str(e)
-    p = archive.save_data(snap, now)
-    return {"ok": not snap["errors"], "saved": str(p), "endpoints": len(snap["data"]), "errors": snap["errors"]}
-
-
 def check(client) -> dict:
     """连通性自检：只请求第 1 页；输出里不含 Key。适用于任一来源。"""
     base = getattr(client, "base", "")
@@ -661,6 +570,6 @@ def check(client) -> dict:
         rows = client.history_page(1)
         t = max((r["create_time_utc"] for r in rows if r.get("create_time_utc")), default=None)
         return {"ok": True, "source": client.name, "items": len(rows), "latest_create_time_utc": t, "base": base}
-    except (BlockBeatsError, OSError, ValueError, KeyError) as e:
+    except (NewsSourceError, OSError, ValueError, KeyError) as e:
         msg = client._redact(str(e)) if hasattr(client, "_redact") else str(e)
         return {"ok": False, "source": client.name, "error": msg, "base": base}

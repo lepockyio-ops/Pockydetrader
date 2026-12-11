@@ -193,48 +193,38 @@ def test_real_freqtrade_refuses_mainnet_override(tmp_path):
     assert "接口地址不是模拟盘" in log + r.stderr + r.stdout
 
 
-# ------------------------------------------------------------------ v2.17：Bitget / Bybit / Gate / OKX
+# ------------------------------------------------------------------ v2.17：OKX（v2.41 删除 Bitget / Bybit / Gate）
 def _cfg_api(e):
     return testnet.offline_api(json.loads(testnet.config_path(ROOT, e).read_text("utf-8"))["exchange"])
 
 
 @pytest.mark.parametrize("name,make,ok", [
-    ("bybit", lambda: _cfg_api("bybit"), True),
-    ("bybit", lambda: ccxt.bybit(), False),                                         # 正式环境 api.bybit.com
     ("okx", lambda: _cfg_api("okx"), True),
     ("okx", lambda: ccxt.okx({"options": {"sandboxMode": True}}), False),           # 少了请求头
     ("okx", lambda: ccxt.okx(), False),
-    ("bitget", lambda: _cfg_api("bitget"), True),
-    ("bitget", lambda: ccxt.bitget(), False),                                       # 同域名但没切模拟盘
-    ("gate", lambda: _cfg_api("gate"), True),
-    ("gate", lambda: ccxt.gate({"options": {"sandboxMode": True}}), False),         # 只开选项、地址还是正式环境
-    ("gate", lambda: ccxt.gate(), False),
+    ("bybit", lambda: ccxt.bybit(), False),                                         # v2.41：删除的交易所一律不放行
+    ("gate", lambda: ccxt.gate({"options": {"sandboxMode": True}}), False),
 ])
 def test_venue_rules_new_exchanges(name, make, ok):
     assert (V.venue_problems(name, [make()], False) == []) is ok
 
 
-def test_ccxt_set_sandbox_mode_matches_our_okx_and_gate_configs():
-    """我们的配置与 ccxt 自己的 set_sandbox_mode 结果一致（OKX 加头；Gate 换到新测试网域名）。"""
+def test_ccxt_set_sandbox_mode_matches_our_okx_config():
+    """我们的配置与 ccxt 自己的 set_sandbox_mode 结果一致（OKX 加头）。"""
     o = ccxt.okx()
     o.set_sandbox_mode(True)
     assert V.venue_problems("okx", [o], False) == []
-    g = ccxt.gate()
-    g.set_sandbox_mode(True)
-    assert V.venue_problems("gate", [g], False) == []
 
 
-def test_gate_config_has_no_production_or_dead_testnet_host():
-    api = _cfg_api("gate")
-    hosts = V.api_hosts(api.urls["api"], api.hostname)
-    assert hosts == {"api-testnet.gateapi.io"}
-    raw = testnet.config_path(ROOT, "gate").read_text("utf-8")
-    assert "fx-api-testnet.gateio.ws" not in raw and "api.gateio.ws" not in raw
-    assert json.loads(raw)["order_types"]["stoploss"] == "limit"                     # freqtrade：Gate 只支持限价止损单
+def test_removed_exchanges_are_gone():
+    """v2.41（用户决定 2026-12-11）：Bitget、Bybit、Gate 的模拟盘配置、凭据模板和守卫规则都已删除。"""
+    for e in ("bitget", "bybit", "gate"):
+        assert e not in testnet.EXCHANGES and e not in V.RULES and e not in testnet.ENV_VARS
+        assert not (ROOT / "user_data" / f"config-testnet-{e}.json").exists()
+        assert not (ROOT / "deploy" / f"testnet-{e}.env.example").exists()
 
 
 @pytest.mark.parametrize("e,path,api,header", [
-    ("bitget", "v2/mix/order/place-order", ["private", "mix"], "PAPTRADING"),
     ("okx", "trade/order", "private", "x-simulated-trading"),
 ])
 def test_signed_requests_carry_demo_header(e, path, api, header):
@@ -250,7 +240,7 @@ def test_signed_requests_carry_demo_header(e, path, api, header):
     assert header not in {**(plain.headers or {}), **(r["headers"] or {})}
 
 
-@pytest.mark.parametrize("e,n", [("bitget", 3), ("okx", 3), ("bybit", 2), ("gate", 2)])
+@pytest.mark.parametrize("e,n", [("okx", 3), ("binance", 2)])
 def test_env_vars_per_exchange(tmp_path, e, n):
     assert len(testnet.ENV_VARS[e]) == n
     body = "".join(f"{k}=v{i}\n" for i, k in enumerate(testnet.ENV_VARS[e]))
@@ -264,8 +254,6 @@ def test_env_vars_per_exchange(tmp_path, e, n):
 @pytest.mark.skipif(not _reachable(T + "/info"), reason="需要外网")
 @pytest.mark.parametrize("e,override,msg", [
     ("okx", {"headers": {"x-simulated-trading": "0"}}, "x-simulated-trading"),
-    ("bitget", {"options": {"sandboxMode": False}}, "sandboxMode"),
-    ("gate", {"urls": {"api": {"private": {"futures": "https://api.gateio.ws/api/v4"}}}}, "api.gateio.ws"),
 ])
 def test_real_freqtrade_refuses_when_demo_switched_off(tmp_path, e, override, msg):
     over = tmp_path / "o.json"

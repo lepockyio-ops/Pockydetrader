@@ -25,7 +25,7 @@
 | `s03ft/testnet_ops.py` | 官方模拟盘交易对体检与只读对账（v2.26） |
 | `fwresearch/limits.py`、`research/limits-measure.json` | 按回测推导交易限制（v2.23）；测量配置不是建议值 |
 | `examples/strategies/NewsEventExample.py` | 新闻事件做空示例（只用于验证接口） |
-| `fwresearch/` | 研究前端：想法登记簿、因子库与检验、统计检验、Vibe-Trading 桥接与白名单代理（与 hyper-trader 共用） |
+| `fwresearch/` | 研究前端：想法登记簿、因子库与检验、统计检验、新闻规则（与 hyper-trader 共用） |
 | `tests/` | 约 280 个测试：框架护栏（随机性质测试）、空白模板、示例策略、freqtrade 实际回测、监控、部署、命令行、研究前端 |
 
 ## 测试环境里已验证（v2.7–v2.13，2026-10-30，OKX 永续数据代替 Binance）
@@ -219,7 +219,7 @@ Bitget `isRwa` = YES 的 450 个（例如 `TSLAUSDT`，含 PAXG、XAUT 等商品
 - **新闻辅助交易（v2.22）的限制**：
   - 立即重新评估依赖 freqtrade 私有属性 `_IStrategy__last_candle_seen_per_pair`（2026.10、2026.11 已核对）；freqtrade 改名后会退化为“等下一根 K 线”，不会报错。
   - 事件文件只靠修改时间判断新鲜度；EQN 两条通道都失败时文件仍会心跳（`ok = false`），框架照常读已有事件，监控只在文件停更时告警。
-  - 标签归属（tag）没有经过回放验证误报率；BlockBeats 规则在 1 周快讯和 6 个历史事件上人工调整过，有过拟合风险。
+  - 标签归属（tag）没有经过回放验证误报率；分类规则（`news_rules.py`，原 BlockBeats 规则）在 1 周快讯和 6 个历史事件上人工调整过，有过拟合风险。
   - 回填历史的收到时间就是发布时间，删除的快讯不在里面；回测新闻信号偏乐观（另加 60 秒延迟只是部分修正）。
   - 影子账本复盘不扣成本、不考虑成交与流动性，只是描述。
 - **外部审计 v2.20（v2.21 已修）**：
@@ -261,7 +261,7 @@ Bitget `isRwa` = YES 的 450 个（例如 `TSLAUSDT`，含 PAXG、XAUT 等商品
   - 风险：小币种滑点大、止损跳空多；流动性阈值是示例值；`maint_margin_est` 没写的币按 2.5% 估计（比多数小币的真实档位宽松或接近，上线前要核对）；
     相关性检查要为每个交易对拉日线，交易对多时启动和刷新更慢、请求更多；回测用的是现在的交易对列表（幸存者偏差）。
   - 未验证：Binance、Bybit 的全市场列表（本环境 451 / 403）。
-- **官方模拟盘：Bitget / Bybit / Gate / OKX（v2.17 新增）**：
+- **官方模拟盘：Bitget / Bybit / Gate / OKX（v2.17 新增；v2.41 删除 Bitget / Bybit / Gate，下面是当时的记录）**：
   - 已核验（2026-12-03，本环境）：Gate 旧测试网域名 `fx-api-testnet.gateio.ws` 返回 502，新域名 `api-testnet.gateapi.io` 可用，五个币的 USDT 永续都在，
     价格接近实盘但不同；OKX 模拟盘（带 `x-simulated-trading: 1`）永续 194 个、没有 HYPE；按配置建的 ccxt 对象签名后，OKX 请求带 `x-simulated-trading: 1`、
     Bitget 请求带 `PAPTRADING: 1`；OKX、Bitget、Gate 配置都能让 freqtrade 启动，去掉切换开关或改回实盘地址时拒绝启动；Bybit 返回 403（地区限制），只做了离线核对。

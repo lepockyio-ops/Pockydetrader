@@ -5,7 +5,6 @@
 - crypto_*：本框架自写（资金费率、波动结构）。
 
 约定：compute(panel) → 宽表（index 时间，columns 标的）；只能使用当前及以前的数据。
-想要 Vibe-Trading 的全量 478 个因子，用 factors.vt_bridge（需单独安装 Vibe-Trading）。
 """
 from __future__ import annotations
 

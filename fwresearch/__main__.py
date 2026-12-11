@@ -66,38 +66,38 @@ def news_factors(csv_path: str, close: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
 
 def _news_clients(spec: str):
-    """默认 odaily,blockbeats：两家同时采集（BlockBeats 需要 BLOCKBEATS_API_KEY，缺了会记为该来源失败、守卫状态 degraded）。
-    auto = Odaily + 有 Key 时 BlockBeats（只用于没有付费会员的场景）。"""
-    from fwresearch import blockbeats as bb
+    """来源：odaily（默认）、eqn，逗号分隔。v2.41 起不再接入 BlockBeats（用户决定 2026-12-11）。"""
+    from fwresearch.eqn import EQN
     from fwresearch.odaily import Odaily
 
-    from fwresearch.eqn import EQN
-
-    names = ["odaily"] + (["blockbeats"] if os.environ.get("BLOCKBEATS_API_KEY") else []) if spec == "auto" else spec.split(",")
-    return [Odaily() if n == "odaily" else EQN() if n == "eqn" else bb.BlockBeats() for n in names]
+    names = [n.strip() for n in spec.split(",") if n.strip()]
+    bad = [n for n in names if n not in ("odaily", "eqn")]
+    if bad:
+        raise SystemExit(f"未知新闻来源：{bad}（只支持 odaily、eqn；BlockBeats 已在 v2.41 删除）")
+    return [Odaily() if n == "odaily" else EQN() for n in names]
 
 
 def cmd_news(a) -> int:
     from datetime import datetime, timedelta, timezone
 
-    from fwresearch import blockbeats as bb
+    from fwresearch import news_rules as nr
 
     if a.op == "daily":
-        arch = bb.Archive(a.archive)
-        rows = bb.daily_counts(arch.iter_all(), a.coins.split(","), a.source or None)
+        arch = nr.Archive(a.archive)
+        rows = nr.daily_counts(arch.iter_all(), a.coins.split(","), a.source or None)
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(rows, columns=["date", "coin", "n_news", "n_important", "n_risk"]).to_csv(a.out, index=False)
         print(json.dumps({"rows": len(rows), "out": a.out, "source": a.source or "all"}, ensure_ascii=False))
         return 0
     if a.op == "blocks":
-        blocks, status = bb.load_blocks(a.guard_out, max_age_min=a.max_age_min)
+        blocks, status = nr.load_blocks(a.guard_out, max_age_min=a.max_age_min)
         print(json.dumps({"status": status, "blocks": blocks}, ensure_ascii=False, indent=1))
         return 0
     if a.op == "replay":
         until = datetime.fromisoformat(a.until).replace(tzinfo=timezone.utc) if a.until else datetime.now(timezone.utc)
         since = datetime.fromisoformat(a.since).replace(tzinfo=timezone.utc) if a.since else until - timedelta(days=7)
-        items = (i for i in bb.Archive(a.archive).iter_all() if not a.source or i.get("source", "blockbeats") == a.source)
-        res = bb.replay(items, since, until)
+        items = (i for i in nr.Archive(a.archive).iter_all() if not a.source or i.get("source", "blockbeats") == a.source)
+        res = nr.replay(items, since, until)
         if not a.verbose:
             res["hits"] = res["hits"][-30:]
         print(json.dumps(res, ensure_ascii=False, indent=1))
@@ -128,7 +128,7 @@ def cmd_news(a) -> int:
             return 0
         since = datetime.fromisoformat(a.since).replace(tzinfo=timezone.utc) if a.since else None
         until = datetime.fromisoformat(a.until).replace(tzinfo=timezone.utc) if a.until else None
-        res = ne.history(bb.Archive(a.archive).iter_all(), since, until)
+        res = ne.history(nr.Archive(a.archive).iter_all(), since, until)
         a.out = "research/news_events_history.json" if a.out == "research/news_daily.csv" else a.out
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1), "utf-8")
@@ -136,18 +136,16 @@ def cmd_news(a) -> int:
         return 0
     clients = _news_clients(a.sources)
     if a.op == "check":
-        res = [bb.check(c) for c in clients]
+        res = [nr.check(c) for c in clients]
         print(json.dumps(res, ensure_ascii=False))
         return 0 if all(r["ok"] for r in res) else 1
     if a.op == "collect":
-        res = bb.collect(clients, bb.Archive(a.archive), a.guard_out, a.lang)
+        res = nr.collect(clients, nr.Archive(a.archive), a.guard_out, a.lang)
     elif a.op == "backfill":
         since = datetime.fromisoformat(a.since or "2020-01-01").replace(tzinfo=timezone.utc)
-        arch = bb.Archive(a.archive)
-        res = {"ok": True, "results": [bb.backfill(c, arch, since, a.sleep, a.max_pages,
+        arch = nr.Archive(a.archive)
+        res = {"ok": True, "results": [nr.backfill(c, arch, since, a.sleep, a.max_pages,
                                                    log=lambda m: print(m, file=sys.stderr, flush=True)) for c in clients]}
-    else:
-        res = bb.snapshot_data(bb.BlockBeats(), bb.Archive(a.archive))
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res.get("ok") else 1
 
@@ -157,23 +155,14 @@ def cmd_factors(a) -> int:
     from fwresearch.factors import evaluate, zoo
 
     panel = load_panel(a.source, a.data_dir, a.coins.split(","), a.tf, a.start, a.end)
-    factors = [] if a.zoo == "vt" else zoo.available(panel, a.ids.split(",") if a.ids else None)
-    extra, vt_skipped = {}, []
-    if a.zoo in ("vt", "all"):
-        from fwresearch.factors.vt_bridge import compute_vt_zoo
-
-        from fwresearch.factors.vt_bridge import DERIVED_NOTE
-
-        extra, vt_skipped = compute_vt_zoo(panel, a.vt_zoos.split(",") if a.vt_zoos else None)
+    factors = zoo.available(panel, a.ids.split(",") if a.ids else None)
+    extra = {}
     if a.news_csv:
         if a.tf != "1d":
             raise ValueError("--news-csv 只适用于日线（--tf 1d）：新闻计数按 UTC 日汇总")
         extra.update(news_factors(a.news_csv, panel["close"]))
     res = evaluate.evaluate(panel, factors, a.horizon, a.mode, extra=extra)
-    res["skipped"] += vt_skipped
     res["source"] = {"kind": a.source, "dir": str(a.data_dir), "tf": a.tf, "zoo": a.zoo}
-    if a.zoo in ("vt", "all"):
-        res["vt_note"] = DERIVED_NOTE
     paths = _save(a.out_dir, f"factors-{_stamp()}", res, report.factors_md(res))
     print(json.dumps({"counts": res["counts"], "fdr_significant": res["n_fdr_significant"], "mode": res["mode"],
                       **paths}, ensure_ascii=False))
@@ -581,8 +570,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--tf", default="1d")
     f.add_argument("--horizon", type=int, default=1)
     f.add_argument("--mode", choices=["auto", "time_series", "cross_section"], default="auto")
-    f.add_argument("--zoo", choices=["builtin", "vt", "all"], default="builtin")
-    f.add_argument("--vt-zoos", default="qlib158,alpha101,gtja191", help="--zoo vt/all 时取哪些 Vibe-Trading 因子库")
+    f.add_argument("--zoo", choices=["builtin"], default="builtin", help="内置因子库（v2.41 删除 Vibe-Trading 因子库桥接）")
     f.add_argument("--ids", default="", help="只评估这些内置因子（逗号分隔）")
     f.add_argument("--news-csv", default="", help="news daily 生成的按币新闻计数，作为额外候选因子（存档满 60 天以上才有意义）")
     f.add_argument("--start")
@@ -612,13 +600,13 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--out-dir", default="research/lab")
     m.set_defaults(fn=cmd_matrix)
 
-    n = sub.add_parser("news", help="新闻（Odaily + BlockBeats + EQN）：采集存档、事件守卫、历史回填、守卫回放、每日汇总、自检")
-    n.add_argument("op", choices=["collect", "data", "daily", "blocks", "check", "backfill", "replay",
+    n = sub.add_parser("news", help="新闻（Odaily + EQN）：采集存档、事件守卫、历史回填、守卫回放、每日汇总、自检")
+    n.add_argument("op", choices=["collect", "daily", "blocks", "check", "backfill", "replay",
                                   "history", "eqn-run", "eqn-check", "events", "shadow"],
                    help="v2.22：history（存档 → 回测用的事件历史）、eqn-run（EQN 事件触发扫描，常驻）、eqn-check、"
                         "events（查看事件文件）、shadow（实盘影子账本复盘）")
-    n.add_argument("--sources", default=os.environ.get("S03_NEWS_SOURCES", "odaily,blockbeats"),
-                   help="默认 odaily,blockbeats（两家同时）；也可 odaily / blockbeats / auto（有 Key 时才加 BlockBeats）")
+    n.add_argument("--sources", default=os.environ.get("S03_NEWS_SOURCES", "odaily"),
+                   help="默认 odaily；也可 odaily,eqn（v2.41 删除 BlockBeats）")
     n.add_argument("--source", default="", help="daily / replay 只统计一个来源（避免两家重复计数）")
     n.add_argument("--since", default="", help="backfill / replay 起点（UTC 日期，如 2020-01-01）")
     n.add_argument("--until", default="", help="replay 终点（默认现在）")
@@ -665,7 +653,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--hypothesis")
     i.add_argument("--mechanism")
     i.add_argument("--falsification")
-    i.add_argument("--source", choices=["vibe-trading", "agent", "human"], default="agent")
+    i.add_argument("--source", choices=["agent", "human"], default="agent")
     i.add_argument("--ref")
     i.add_argument("--factors")
     i.add_argument("--tags")
@@ -683,14 +671,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "vt-check":
-        from fwresearch.vtcheck import main as vt_main
-
-        return vt_main(argv[1:])
-    if argv and argv[0] == "mcp-guard":
-        from fwresearch.mcp_guard import main as guard_main
-
-        return guard_main(argv[1:])
     a = build_parser().parse_args(argv)
     try:
         return a.fn(a)

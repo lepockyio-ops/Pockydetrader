@@ -13,7 +13,7 @@ v2.21 及以前新闻只用来拦截新开仓；v2.22 起新闻既是“按方�
   source（第一次报道的来源）、sources（之后报道同一事件的来源）、channel、title、url。
 
 两种归属方式（attribution）：
-- rule：沿用 blockbeats.classify 的规则（币种必须是主语等），只认 BTC / ETH / SOL / BNB / HYPE 与交易所；
+- rule：沿用 news_rules.classify 的规则（币种必须是主语等），只认 BTC / ETH / SOL / BNB / HYPE 与交易所；
 - tag：EQN 给的币种标签（coins）+ 同一句里有风险词（或 EQN 公告摘要类型是 listing / delisting）。
   这是“某 DeFi 项目被盗 → 该项目代币”的来源；标签可能把损失币种、相关币种也标上，所以主流币和稳定币不按标签归属，
   一条新闻标了超过 max_tags 个币时不按标签归属（示例值）。策略可以只用 rule，或对 tag 归属另设更严条件。
@@ -28,7 +28,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fwresearch import blockbeats as bb
+from fwresearch import news_rules as nr
 
 # 类别 → 方向倾向。与 user_data/strategies/fw_news.py 的 BIAS 必须一致（测试检查）
 BIAS = {"security": "bearish", "delisting": "bearish", "enforcement": "bearish", "withdrawal_halt": "bearish",
@@ -38,11 +38,11 @@ LISTING = (r"(?i)will list|to list|(?<!de)listing of|(?<!de)lists\b|launch(es|ed
 LISTING_HOURS = 6                                   # 示例值
 TAG_CATEGORIES = ("security", "delisting", "depeg", "unlock", "listing")
 # 不按标签归属的代码：主流币由 rule 处理（避免“协议被盗损失 800 ETH”把 ETH 归为被盗）；稳定币与法币没有可交易的合约
-TAG_EXCLUDE = set(bb.COINS) | {"USDT", "USDC", "USD", "FDUSD", "DAI", "USD1", "USDE", "TUSD", "PYUSD", "EUR", "TRY"}
+TAG_EXCLUDE = set(nr.COINS) | {"USDT", "USDC", "USD", "FDUSD", "DAI", "USD1", "USDE", "TUSD", "PYUSD", "EUR", "TRY"}
 MAX_TAGS = 2                                        # 示例值
 MERGE_MIN = 30                                      # 同一（目标, 类别）多少分钟内的报道算同一事件（示例值）
 KEEP_HOURS = 48
-RULES = ("fwresearch/news_events.py v2.33（rule = blockbeats.classify；tag = EQN 币种标签 + 风险词；"
+RULES = ("fwresearch/news_events.py v2.33（rule = news_rules.classify；tag = EQN 币种标签 + 风险词；"
          "交易所级事件按件合并（连续报道算一件）、最多 12 小时（用户设定）；其余类别与时长均为示例值）")
 
 
@@ -74,18 +74,18 @@ def event_id(target: str, category: str, received: datetime) -> str:
 
 
 def tag_categories(text: str, ai_type: str | None = None) -> set[str]:
-    """按标签归属时用的类别：逐句找风险词（沿用 blockbeats 的整条 / 逐句排除规则）。"""
+    """按标签归属时用的类别：逐句找风险词（沿用 news_rules 的整条 / 逐句排除规则）。"""
     cats: set[str] = set()
     if ai_type in ("listing", "delisting"):
         cats.add(ai_type)
-    body = bb.body_text(text or "")
-    if not body or bb.is_digest(body) or re.search(bb.EXCLUDE_DOC, body):
+    body = nr.body_text(text or "")
+    if not body or nr.is_digest(body) or re.search(nr.EXCLUDE_DOC, body):
         return cats
-    for sent in re.split(bb._SENT_SPLIT, body):
-        if not sent.strip() or re.search(bb.EXCLUDE_SENT, sent):
+    for sent in re.split(nr._SENT_SPLIT, body):
+        if not sent.strip() or re.search(nr.EXCLUDE_SENT, sent):
             continue
         for c in TAG_CATEGORIES:
-            pat = LISTING if c == "listing" else bb.CATEGORIES[c][0]
+            pat = LISTING if c == "listing" else nr.CATEGORIES[c][0]
             if re.search(pat, sent):
                 cats.add(c)
     if "delisting" in cats:
@@ -94,17 +94,17 @@ def tag_categories(text: str, ai_type: str | None = None) -> set[str]:
 
 
 def hours_for(category: str) -> int:
-    return LISTING_HOURS if category == "listing" else bb.CATEGORIES[category][1]
+    return LISTING_HOURS if category == "listing" else nr.CATEGORIES[category][1]
 
 
 def events_for_item(item: dict, max_tags: int = MAX_TAGS) -> list[dict]:
-    """一条已归一化的快讯（blockbeats.normalize / eqn.normalize_*）→ 事件列表（尚未合并）。"""
+    """一条已归一化的快讯（news_rules.normalize / eqn.normalize_*）→ 事件列表（尚未合并）。"""
     text = item.get("content") or item.get("title") or ""
     received = _parse(item.get("received_at")) or datetime.now(timezone.utc)
     published = _parse(item.get("create_time_utc"))
     start = published or received
     found: dict[tuple[str, str], str] = {}
-    for h in bb.classify(text):
+    for h in nr.classify(text):
         found[(h.target, h.category)] = "rule"
     tags = [str(c).upper().lstrip("$") for c in (item.get("coins") or []) if c]
     tags = [c for c in dict.fromkeys(tags) if c not in TAG_EXCLUDE]
@@ -118,7 +118,7 @@ def events_for_item(item: dict, max_tags: int = MAX_TAGS) -> list[dict]:
             continue
         until = start + timedelta(hours=hours_for(cat))
         if target.startswith("@"):
-            until = bb.venue_cap(start, until)          # v2.33：交易所级事件最多 VENUE_CLUSTER_H 小时
+            until = nr.venue_cap(start, until)          # v2.33：交易所级事件最多 VENUE_CLUSTER_H 小时
         out.append({"id": event_id(target, cat, received), "target": target, "category": cat, "bias": BIAS[cat],
                     "attribution": how, "received_utc": _iso(received), "published_utc": _iso(published) if published else None,
                     "latency_s": round((received - published).total_seconds(), 1) if published else None,
@@ -130,7 +130,7 @@ def events_for_item(item: dict, max_tags: int = MAX_TAGS) -> list[dict]:
 
 class EventStore:
     """事件文件：合并同一事件（同一目标与类别、MERGE_MIN 分钟内）、保留 KEEP_HOURS 小时、原子写入。
-    v2.33：交易所级事件（"@交易所"）按“件”合并（blockbeats.same_venue_event），后续报道只记 reports / last_report_utc，不延长守卫。"""
+    v2.33：交易所级事件（"@交易所"）按“件”合并（news_rules.same_venue_event），后续报道只记 reports / last_report_utc，不延长守卫。"""
 
     def __init__(self, path: str | Path, merge_min: float = MERGE_MIN, keep_hours: float = KEEP_HOURS):
         self.path = Path(path)
@@ -177,7 +177,7 @@ class EventStore:
     def _same_venue(x: dict, r: datetime) -> bool:
         head = _parse(x["received_utc"])
         last = _parse(x.get("last_report_utc")) or head
-        return bb.same_venue_event(head, last, r) or abs(head - r) <= timedelta(minutes=MERGE_MIN)
+        return nr.same_venue_event(head, last, r) or abs(head - r) <= timedelta(minutes=MERGE_MIN)
 
     def write(self, now: datetime, sources: dict, ok: bool | None = None) -> None:
         cutoff = _iso(now - self.keep)
@@ -357,7 +357,7 @@ def macro_events_for_item(item: dict) -> list[dict]:
     text = item.get("content") or item.get("title") or ""
     received = _parse(item.get("received_at")) or datetime.now(timezone.utc)
     published = _parse(item.get("create_time_utc")) or received
-    body = bb.body_text(text)
+    body = nr.body_text(text)
     if not body or re.search(r"(?i)辟谣|谣言|演练|测试", body):
         return []
     out: dict[tuple, dict] = {}

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 import framework_base as F  # noqa: E402
 import fw_news as N  # noqa: E402
-from fwresearch import blockbeats as bb  # noqa: E402
+from fwresearch import news_rules as nr  # noqa: E402
 from fwresearch import news_events as ne  # noqa: E402
 from test_framework_guarantees import strat, tag  # noqa: E402
 
@@ -87,9 +87,9 @@ def test_blocks_file_carries_macro_and_framework_blocks(tmp_path):
     now = datetime.now(timezone.utc)
     f = tmp_path / "nb.json"
     txt = f"美国 CPI 数据将于北京时间 {(now + timedelta(minutes=30)).astimezone(ne.CN_TZ_INFO):%H:%M} 公布"
-    blocks = bb.build_blocks([item(txt, now)], now)
-    assert [b["category"] for b in blocks] == ["macro"] and bb.blocked("BTC", "binance", blocks) is None
-    bb.write_guard(f, blocks, now, ok=True)
+    blocks = nr.build_blocks([item(txt, now)], now)
+    assert [b["category"] for b in blocks] == ["macro"] and nr.blocked("BTC", "binance", blocks) is None
+    nr.write_guard(f, blocks, now, ok=True)
     F.FrameworkStrategy._news_cache = {}
     s = strat({"news_file": str(f)})
     assert s._news_block("BTC/USDT:USDT", now).startswith("macro:CPI")

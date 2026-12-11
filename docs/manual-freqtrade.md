@@ -83,7 +83,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 ## 7. 监控、日历、新闻与 OpenClaw
 
 - 行情监控与告警、复盘指标：见 `docs/REFERENCE.md`。复盘的“最长连亏”按全账户平仓顺序计算。
-- 新闻事件守卫（Odaily + BlockBeats，只收紧、只看正文）：见 `docs/RESEARCH_LAB.md`。
+- 新闻事件守卫（Odaily，可加 EQN；只收紧、只看正文）：见 `docs/RESEARCH_LAB.md`。
 - OpenClaw 4 个 agent 通过 `s03ft` 操作，唯一能影响交易的动作是暂停新开仓；见 `OPENCLAW.md`。
 
 ## 8. 已知限制（未解决）
@@ -115,6 +115,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.38 | 按开仓时行情状态复盘：组合回测的逐笔 CSV 加 `regime` 列、结果加 `by_regime`（行情 × 方向：笔数、净盈亏、胜率、每笔平均 R）；`s03ft metrics` / `status` / `daily` 输出 `by_regime`。只读统计，交易行为不变 |
 | v2.39 | 选股 / 选币并入框架：`luk_selection` 改名 `fw_selection`（旧键启动报错），由框架在策略信号之后对所有策略统一调用，默认关闭（MartinLukML05 默认打开）；合并 MartinLukML05 策略。两级趋势：市场级 `fw_regime`（BTC EMA50 + ADX），单币级 `fw_regime.asset`（收盘 > EMA50 > EMA150 = 领先，示例值），每笔入场计划记开仓时分桶 `a=`，复盘加 `by_asset`。只记录不拦信号，默认设置下交易行为不变。用户设定 2026-12-11 |
 | v2.40 | 策略路由：新策略 `FwRouter`（`fw_router.py`），配置 `fw_router` 写槽位 → 子策略类名，默认只在趋势槽位挂 MartinLukPullback、震荡空置（用户设定 2026-12-11）；按 `fw_regime.slots` 每根 K 线选一个子策略，入场计划记 `k=`，离场交回开仓的子策略，风险和名额统一计算；版本快照加入子策略文件和 `fw_regime` / `fw_selection` / `fw_router`。只挂 Pullback 时与单独运行逐笔相同（OKX 3 币 1h，420 笔，已核验）。不用 FwRouter 时行为不变 |
+| v2.41 | 精简（用户决定 2026-12-11）：删除 Bybit / Bitget / Gate 的官方模拟盘配置和代码分支（保留 Binance、OKX、Hyperliquid）；删除 Vibe-Trading 接入（因子库桥接、`vt-check`、MCP 白名单代理 `mcp-guard`，移植的统计检验保留）；删除 BlockBeats 接口、MCP 与数据快照（`s03-news-data`），`fwresearch/blockbeats.py` 改名 `news_rules.py`，新闻守卫规则不变、周期采集只用 Odaily；OpenClaw 配置片段不再有 MCP 服务器。交易行为不变 |
 | v2.35 | 行情状态（`fw_regime.py`）：在信息层和策略层之间按参考标的已收盘日线判断上涨 / 下跌 / 震荡（EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认；加密货币看 BTC，美股永续看自己），每根 K 线带 `regime` 列给策略用；默认只算不拦，`fw_regime.gate` 打开后按状态清掉不允许的方向（用户设定）。阈值都是示例值 |
 | v2.28 | 所有配置默认全市场（加密货币 + 美股永续）+ 流动性过滤（实盘模板与本地试跑配置也改为动态列表，美股个股事件文件不再是必要条件）；按资产类别的持仓数上限 `fw_limits.max_positions`（加密货币 5、美股永续 5，用户设定，可改、可写 null 不限）；`s03ft pairs freeze` 生成固定列表供回测、下载数据和研究矩阵使用 |
 | v2.27 | freqtrade 升级到 2026.11（要求 pandas ≥ 3.0；Hyperliquid 只减仓订单的成交数量修正；回测回撤计入合约持仓浮动盈亏；价格取整重写）。框架代码不需要改动：全部测试通过，MartinLukPullback 同一区间回测 224 笔逐笔一致，新闻触发重新评估在 dry-run 实测正常；新增 `tests/test_freqtrade_internals.py` 核对框架依赖的 freqtrade 内部行为 |

@@ -1,6 +1,6 @@
 """方程式新闻 EQN（https://eqn.news/api-docs）：事件触发的新闻扫描（v2.22）。
 
-和 BlockBeats / Odaily 的周期采集（s03-news.timer，每 5 分钟）并行：
+和 Odaily 的周期采集（s03-news.timer，每 5 分钟）并行：
 - WebSocket wss://api.eqn.news/public/ws：服务器推送主频道快讯（不需要订阅消息、不需要密钥），收到即分类；
   每 30 秒发一次文本 "ping"（服务器回 "pong"），断线按 1、2、4 … 30 秒加随机抖动重连。
 - REST 兜底 GET /public/v1/news?channel=all：每 poll_s 秒（默认 5，示例值）拉最新一页（ETag 条件请求），覆盖 WebSocket
@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-from fwresearch import blockbeats as bb
+from fwresearch import news_rules as nr
 from fwresearch import news_events as ne
 
 REST = "https://api.eqn.news/public/v1"
@@ -48,7 +48,7 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 class EQN:
-    """REST 客户端。latest(now, lang) 与 BlockBeats / Odaily 同一接口，也可以放进周期采集（--sources eqn）。"""
+    """REST 客户端。latest(now, lang) 与 Odaily 同一接口，也可以放进周期采集（--sources eqn）。"""
     name = "eqn"
 
     def __init__(self, base: str = REST, timeout: float = 10.0):
@@ -90,7 +90,7 @@ class EQN:
 
 
 def normalize_rest(item: dict, received: datetime) -> dict:
-    """REST NewsBrief → 存档行（与 blockbeats.normalize 同一结构，另加 coins、channels、ai_type）。"""
+    """REST NewsBrief → 存档行（与 news_rules.normalize 同一结构，另加 coins、channels、ai_type）。"""
     zh, en = item.get("zh") or "", item.get("en") or ""
     t = ne._parse(item.get("time"))
     chans = item.get("channels") or []
@@ -130,7 +130,7 @@ class Runner:
     def __init__(self, events_out: str, archive_dir: str, poll_s: float = 5.0, heartbeat_s: float = 30.0,
                  client: EQN | None = None, ws_url: str = WS, connect=None):
         self.store = ne.EventStore(events_out)
-        self.archive = bb.Archive(archive_dir)
+        self.archive = nr.Archive(archive_dir)
         self.poll_s, self.heartbeat_s = float(poll_s), float(heartbeat_s)
         self.client = client or EQN()
         self.ws_url = ws_url

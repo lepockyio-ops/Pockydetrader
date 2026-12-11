@@ -1,13 +1,12 @@
-"""交易所官方模拟盘（v2.16；v2.17 增加 Bitget、Bybit、Gate、OKX）：
-Binance Demo Trading（USDⓈ-M）、Hyperliquid testnet、Bitget Demo Trading、Bybit Demo Trading、Gate TestNet、OKX Demo Trading。
+"""交易所官方模拟盘（v2.16；v2.17 增加 OKX；v2.41 删除 Bitget、Bybit、Gate）：
+Binance Demo Trading（USDⓈ-M）、Hyperliquid testnet、OKX Demo Trading。
 
 和 `s03ft sim`（freqtrade 本地模拟撮合，只读公开行情）不同，这里 freqtrade 以 dry_run = false 运行，订单真的发往交易所的
 **测试环境**，用虚拟资金，走和实盘一样的下单、止损单、撤单路径。所以需要测试环境的凭据：
 
   Binance：在 demo.binance.com 开启 Demo Trading 后创建的 API Key / Secret（只对模拟盘有效）；
   Hyperliquid：测试网的钱包地址 + **API 钱包（agent wallet）**的私钥。不要用主钱包私钥；
-  Bitget / OKX：切到 Demo Trading 后单独创建的 Demo API Key、Secret、Passphrase；
-  Bybit：Demo 账户单独创建的 API Key / Secret；Gate：在「Futures TestNet APIKeys」页签单独创建的 TestNet Key / Secret。
+  OKX：切到 Demo Trading 后单独创建的 Demo API Key、Secret、Passphrase。
 
 凭据只放在本机的 env 文件里（权限 600），不写进配置、不进仓库、不在对话里提供：
   /etc/s03/testnet-<交易所>.env（服务器）或 ~/.config/s03/testnet-<交易所>.env（本机），模板见 deploy/testnet-*.env.example。
@@ -29,14 +28,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-EXCHANGES = ("binance", "hyperliquid", "bitget", "bybit", "gate", "okx")
+EXCHANGES = ("binance", "hyperliquid", "okx")   # v2.41：删除 Bitget、Bybit、Gate（用户决定 2026-12-11）
 _KS = ("FREQTRADE__EXCHANGE__KEY", "FREQTRADE__EXCHANGE__SECRET")
 ENV_VARS = {
     "binance": _KS,
     "hyperliquid": ("FREQTRADE__EXCHANGE__WALLET_ADDRESS", "FREQTRADE__EXCHANGE__PRIVATE_KEY"),
-    "bitget": _KS + ("FREQTRADE__EXCHANGE__PASSWORD",),
-    "bybit": _KS,
-    "gate": _KS,
     "okx": _KS + ("FREQTRADE__EXCHANGE__PASSWORD",),
 }
 SECRET_FIELDS = ("key", "secret", "password", "uid", "walletAddress", "wallet_address", "privateKey", "private_key",
@@ -95,8 +91,7 @@ def offline_api(ex: dict):
     import ccxt
 
     api = getattr(ccxt, ex["name"])(json.loads(json.dumps(ex.get("ccxt_config") or {})))
-    native = ex["name"] in ("bybit",)                      # freqtrade 2026.11 里 supports_demo_trading = True 的交易所
-    if ex.get("demo_trading") and (native or (ex.get("_ft_has_params") or {}).get("supports_demo_trading")):
+    if ex.get("demo_trading") and (ex.get("_ft_has_params") or {}).get("supports_demo_trading"):
         api.enable_demo_trading(True)
     return api
 
@@ -278,7 +273,7 @@ def cmd_testnet(a, home: Path, emit) -> int:
 
 
 def add_parser(sub, fn) -> None:
-    p = sub.add_parser("testnet", help="交易所官方模拟盘：Binance / Bybit / Bitget / OKX Demo Trading、Gate TestNet、Hyperliquid testnet（虚拟资金、真实下单路径）")
+    p = sub.add_parser("testnet", help="交易所官方模拟盘：Binance / OKX Demo Trading、Hyperliquid testnet（虚拟资金、真实下单路径）")
     p.add_argument("sub", choices=["check", "run", "pairs", "reconcile"])
     p.add_argument("--exchange", choices=EXCHANGES, required=True)
     p.add_argument("--env-file", help="凭据文件（默认 /etc/s03/testnet-<交易所>.env，没有则 ~/.config/s03/testnet-<交易所>.env）")

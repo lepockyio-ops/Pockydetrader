@@ -1,6 +1,6 @@
 ---
 name: s03ft-research
-description: S03 研究：找想法（Vibe-Trading，经白名单代理）、筛因子、研究矩阵回测（子 agent 并行）、复核、统计检验（DSR、PBO、Bootstrap）、G0 偏差检查、规格审查。
+description: S03 研究：找想法、筛因子、研究矩阵回测（子 agent 并行）、复核、统计检验（DSR、PBO、Bootstrap）、G0 偏差检查、规格审查。
 metadata: { "openclaw": { "requires": { "bins": ["s03ft", "freqtrade"] } } }
 ---
 
@@ -16,7 +16,7 @@ metadata: { "openclaw": { "requires": { "bins": ["s03ft", "freqtrade"] } } }
 | 汇总 | `s03ft research aggregate` |
 | 复核 | `s03ft research verify --job <任务>` |
 | G0 | `s03ft research g0 --timerange 20250101-` |
-| 筛因子 | `s03ft lab factors --coins BTC,ETH,SOL,BNB,HYPE --tf 1d`（研究机装了 Vibe-Trading 时可加 `--zoo all`） |
+| 筛因子 | `s03ft lab factors --coins BTC,ETH,SOL,BNB,HYPE --tf 1d` |
 | 统计检验（矩阵） | `s03ft lab matrix`（读 `research/results/trades/`，输出 `research/lab/matrix-*.md`） |
 | 统计检验（单份） | `s03ft lab stats --trades research/results/trades/<任务>.csv` |
 | 想法登记簿 | `s03ft lab idea add|list|show|move|attach|trials …` |
@@ -31,9 +31,9 @@ metadata: { "openclaw": { "requires": { "bins": ["s03ft", "freqtrade"] } } }
 
 ## 研究前端：找想法 → 筛因子 → 回测 → 统计检验
 所有数字只能来自程序输出（`research/lab/*.json|md`）。
-1. **找想法**：用 `vibe-trading` MCP 服务器（研究目标、读网页 / 文档、行情与宏观数据、多智能体讨论、因子库）；交易类工具已被代理拒绝，不要尝试。
+1. **找想法**：从 Pocky 给的主题、工作区里的文档、筛因子报告和新闻存档汇总出发（v2.41 起没有外部 MCP 工具）。
    并行时派生找想法子 agent（`tasks/idea-scout.md`），每个只负责一个主题。合格的想法用
-   `s03ft lab idea add --title … --hypothesis … --mechanism … --falsification … --source vibe-trading --ref <研究目标 id>` 登记。
+   `s03ft lab idea add --title … --hypothesis … --mechanism … --falsification … --source agent --ref <文档名或报告路径>` 登记。
 2. **筛因子**：`s03ft lab factors …`。只有 alive / reversed 且 `fdr_significant = True` 才算候选；把报告挂到想法上
    （`lab idea attach --id … --kind factors --path …`），状态改为 `screening`。
 3. **回测**：把想法写成策略提案放进 `proposals/`（继承 FrameworkStrategy），由 Pocky 放进研究副本后跑研究矩阵；状态改为 `backtesting`。
