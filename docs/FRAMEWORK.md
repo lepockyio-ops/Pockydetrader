@@ -10,6 +10,7 @@
 | 杠杆：强平距离 ≥ 3 倍止损距离，且不超过上限与交易所上限 | `populate_entry_trend()`：`enter_long` 或 `enter_short`、`fw_stop`（绝对止损价）、可选 `fw_entry_cap`、`fw_entry_price`（v2.19，挂单价）、`fw_entry_mode`（v2.20，这一笔的下单方式） |
 | 交易方向：按配置 `fw_trade_direction` / `fw_pair_directions` 清掉不允许方向的信号，下单前再查一次 | |
 | 行情状态（v2.35，`fw_regime.py`）：每根 K 线带 `regime` 列（1 上涨 / -1 下跌 / 0 震荡 / NaN 未知，加密货币看 BTC 日线）；`fw_regime.gate` 打开时按状态清掉不允许方向的信号（默认关闭） | 可选：在 `populate_entry_trend()` 里读 `regime`（`populate_indicators()` 里还没有这一列） |
+| 策略槽位与按行情改参数（v2.36）：`fw_regime.slots` 只放行当前状态槽位的策略；`fw_regime.params` 按状态覆盖参数，入场计划记开仓时的状态 `g=`，`risk_scale` 乘进单笔风险 | 可选：声明 `regime_slot`、`regime_params`；入场参数用 `regime_param(df, 名)` / `regime_param_values(名)`，离场参数用 `trade_param(trade, 名)`；自己的配置校验写在 `validate_settings()`（不要覆盖 `bot_start`） |
 | 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、可选的官方日历守卫、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |
 | 监控告警、官方事件日历、复盘指标、研究矩阵、`s03ft` 命令、OpenClaw 运维、一键部署 | 可选 `framework_params`：覆盖框架默认值 |

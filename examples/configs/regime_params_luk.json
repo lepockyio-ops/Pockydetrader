@@ -1,0 +1,25 @@
+{
+  "fw_regime": {
+    "slots": {
+      "up": "trend",
+      "down": "trend",
+      "range": null
+    },
+    "params": {
+      "enabled": true,
+      "unknown": "base",
+      "up": {
+        "strategy": {
+          "target_r": 3.0
+        },
+        "risk_scale": 1.0
+      },
+      "down": {
+        "strategy": {
+          "target_r": 3.0
+        },
+        "risk_scale": 1.0
+      }
+    }
+  }
+}

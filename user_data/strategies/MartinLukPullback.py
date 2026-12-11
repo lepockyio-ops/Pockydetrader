@@ -126,6 +126,17 @@ class MartinLukPullback(FrameworkStrategy):
     support_period = 20
     stop_period = 4
     target_r = 3.0
+    pullback_tol = 0.005
+    # v2.36：策略槽位与按行情改参数（fw_regime.slots / fw_regime.params，默认关闭）。用户设定（2026-12-11）：
+    # 趋势槽位 = 本策略，上涨和下跌逻辑相同、只改参数；震荡槽位空置。范围是防止填错的硬边界，不是建议值。
+    regime_slot = "trend"
+    regime_params = {
+        "support_period": {"base": 20, "type": int, "min": 5, "max": 100},      # 回踩均线周期（1h K 线根数）
+        "stop_period": {"base": 4, "type": int, "min": 2, "max": 24},           # 止损回看根数
+        "pullback_tol": {"base": 0.005, "type": float, "min": 0.0, "max": 0.03},  # 回踩容差：上一根收盘 ≤ 均线 ×（1 + 容差）
+        "target_r": {"base": 3.0, "type": float, "min": 1.0, "max": 10.0},      # V0 全部平仓的 R 倍数；V1–V3 卖出 15% 的 R 倍数
+        "exit_mode": {"base": "V0", "choices": list(EXIT_MODES)},              # 退出模式（与 luk_exit 二选一）
+    }
 
     def _pair_enabled(self, pair: str | None) -> bool:
         """静态白名单（pair_whitelist 非空）时只做名单里的合约；全市场配置（VolumePairList 等，pair_whitelist 为空）时
@@ -141,12 +152,40 @@ class MartinLukPullback(FrameworkStrategy):
     def populate_indicators_1d(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         return daily_columns(dataframe)
 
+    def validate_settings(self) -> None:
+        """luk_exit 和 fw_regime.params 里的 exit_mode 不能同时设：避免两处设置互相覆盖。"""
+        cfg = getattr(self, "config", None) or {}
+        st = self.regime_settings()
+        uses = st["params"]["enabled"] and any("exit_mode" in st["params"][k]["strategy"] for k in ("up", "down"))
+        if uses and (cfg.get("luk_exit") or {}).get("mode", "V0") != "V0":
+            raise ValueError("luk_exit 和 fw_regime.params 的 exit_mode 只能设一处")
+
+    def _exit_mode(self, trade) -> str:
+        """这笔交易的退出模式：luk_exit（全局）或按开仓时行情的 exit_mode（v2.36）。"""
+        mode = exit_settings(getattr(self, "config", None))["mode"]
+        return mode if mode != "V0" else self.trade_param(trade, "exit_mode")
+
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         df = dataframe.copy()
-        df["support"] = df["close"].rolling(self.support_period).mean()
+        for n in self.regime_param_values("support_period"):       # v2.36：各行情可能用到的周期都算（都只用过去的 K 线）
+            df[f"support_{n}"] = df["close"].rolling(n).mean()
+        for n in self.regime_param_values("stop_period"):
+            df[f"stop_low_{n}"] = df["low"].rolling(n).min()
+            df[f"stop_high_{n}"] = df["high"].rolling(n).max()
+        df["support"] = df[f"support_{self.support_period}"] if f"support_{self.support_period}" in df \
+            else df["close"].rolling(self.support_period).mean()
         df["stop_low"] = df["low"].rolling(self.stop_period).min()
         df["stop_high"] = df["high"].rolling(self.stop_period).max()
         return df
+
+    def _pick(self, df: DataFrame, name: str, prefix: str) -> pd.Series:
+        """按每一行的行情状态，从预先算好的 prefix_<值> 列里取对应的那一列（v2.36）。"""
+        per = self.regime_param(df, name)
+        out = pd.Series(float("nan"), index=df.index)
+        for n in per.unique():
+            m = per == n
+            out[m] = df.loc[m, f"{prefix}_{n}"]
+        return out
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         df = dataframe.copy()
@@ -158,8 +197,14 @@ class MartinLukPullback(FrameworkStrategy):
         daily = entry_settings(getattr(self, "config", None))["mode"] == "daily_pullback"
         long_bg, short_bg = ("pb_long_1d", "pb_short_1d") if daily else ("trend_ok_1d", "trend_short_1d")
         tag_l, tag_s = ("luk_dpb_long", "luk_dpb_short") if daily else ("luk_pullback_proxy_v1", "luk_short_proxy_v2")
-        pullback = ((df["low"].shift(1) <= df["support"].shift(1))
-                    & (df["close"].shift(1) <= df["support"].shift(1) * 1.005))
+        # v2.36：均线周期、止损回看根数、回踩容差按每一行的行情状态取值（params 关闭时 = 原值，与 v2.35 逐行相同）
+        df["support"] = self._pick(df, "support_period", "support")
+        df["stop_low"] = self._pick(df, "stop_period", "stop_low")
+        df["stop_high"] = self._pick(df, "stop_period", "stop_high")
+        tol = self.regime_param(df, "pullback_tol").astype(float)
+        sup_prev = df["support_prev"] = self._pick_prev(df)
+        pullback = ((df["low"].shift(1) <= sup_prev)
+                    & (df["close"].shift(1) <= sup_prev * (1 + tol)))
         cond = (df[long_bg].eq(1) & pullback & (df["close"] > df["support"])
                 & (df["close"] > df["high"].shift(1)) & (df["close"] > df["open"])
                 & (df["volume"] > 0) & df["stop_low"].notna())
@@ -167,8 +212,8 @@ class MartinLukPullback(FrameworkStrategy):
         df.loc[cond, "fw_stop"] = df.loc[cond, "stop_low"] * 0.999
         df.loc[cond, "fw_entry_cap"] = df.loc[cond, "close"] * 1.001
         if short_bg in df:
-            bounce = ((df["high"].shift(1) >= df["support"].shift(1))
-                      & (df["close"].shift(1) >= df["support"].shift(1) * 0.995))
+            bounce = ((df["high"].shift(1) >= sup_prev)
+                      & (df["close"].shift(1) >= sup_prev * (1 - tol)))
             short = (df[short_bg].eq(1) & bounce & (df["close"] < df["support"])
                      & (df["close"] < df["low"].shift(1)) & (df["close"] < df["open"])
                      & (df["volume"] > 0) & df["stop_high"].notna())
@@ -183,27 +228,39 @@ class MartinLukPullback(FrameworkStrategy):
         dataframe["exit_long"], dataframe["exit_short"] = 0, 0
         return dataframe
 
+    def _pick_prev(self, df: DataFrame) -> pd.Series:
+        """上一根 K 线的支撑均线，周期按本行的状态取（本行判断“上一根回踩了哪条均线”，用同一条均线）。"""
+        per = self.regime_param(df, "support_period")
+        out = pd.Series(float("nan"), index=df.index)
+        for n in per.unique():
+            m = per == n
+            out[m] = df[f"support_{n}"].shift(1)[m]
+        return out
+
     def take_profit_legs(self, trade):
-        if exit_settings(getattr(self, "config", None))["mode"] == "V0":
+        if self._exit_mode(trade) == "V0":
             return []
-        return [(TRIM_R, TRIM_FRAC, "luk_trim_3R")]
+        r = float(self.trade_param(trade, "target_r"))
+        return [(r, TRIM_FRAC, "luk_trim_3R" if r == TRIM_R else f"luk_trim_{r:g}R")]
 
     def strategy_exit(self, pair, trade, current_time, current_rate, last_row):
-        mode = exit_settings(getattr(self, "config", None))["mode"]
+        mode = self._exit_mode(trade)
         if mode != "V0":
             return self._trail_exit(mode, trade, current_time, current_rate, last_row)
         stop = trade.get_custom_data("stop_px")
         if stop is None or not math.isfinite(float(stop)):
             return None
+        r = float(self.trade_param(trade, "target_r"))                 # v2.36：按开仓时的行情，持仓期间不变
+        tag = "3R" if r == self.target_r else f"{r:g}R"
         if trade.is_short:
             if trade.open_rate >= float(stop):
                 return None
-            target = trade.open_rate - self.target_r * (float(stop) - trade.open_rate)
-            return "luk_3R_short" if current_rate <= target else None
+            target = trade.open_rate - r * (float(stop) - trade.open_rate)
+            return f"luk_{tag}_short" if current_rate <= target else None
         if trade.open_rate <= float(stop):
             return None
-        target = trade.open_rate + self.target_r * (trade.open_rate - float(stop))
-        return "luk_3R_long" if current_rate >= target else None
+        target = trade.open_rate + r * (trade.open_rate - float(stop))
+        return f"luk_{tag}_long" if current_rate >= target else None
 
     @staticmethod
     def _trimmed(trade) -> bool:

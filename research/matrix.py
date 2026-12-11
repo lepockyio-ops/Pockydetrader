@@ -419,7 +419,7 @@ def trades_frame(jid: str, trades, records: dict | None = None, risk_params: dic
     import pandas as pd
 
     base, year, variant = parse_job(jid)
-    cols = ["job", "coin", "year", "variant", "entry_time", "time", "R", "pnl", "risk", "risk_source", "is_short"]
+    cols = ["job", "coin", "year", "variant", "entry_time", "time", "R", "pnl", "risk", "risk_source", "is_short", "regime"]
     if trades is None or len(trades) == 0:
         return pd.DataFrame(columns=cols)
     rows = [_trade_dict(r) for _, r in trades.iterrows()]
@@ -428,8 +428,16 @@ def trades_frame(jid: str, trades, records: dict | None = None, risk_params: dic
                         "entry_time": trades["open_date"].values, "time": trades["close_date"].values,
                         "R": [float(r["profit_abs"]) / rk if rk else None for r, (rk, _) in zip(rows, risk)],
                         "pnl": trades["profit_abs"].values, "risk": [rk for rk, _ in risk], "risk_source": [s_ for _, s_ in risk],
-                        "is_short": [bool(r.get("is_short")) for r in rows]})
+                        "is_short": [bool(r.get("is_short")) for r in rows],
+                        "regime": [_entry_regime(r.get("enter_tag")) for r in rows]})   # v2.36：开仓时的行情状态
     return out[cols]
+
+
+def _entry_regime(tag) -> str:
+    """入场计划里的 g=（v2.36）：u / d / r / ?；没有记录时为空字符串。"""
+    s = str(tag or "")
+    head = s.split("|u=", 1)[0] if s.startswith("fw|") else ""
+    return next((p[2:] for p in head.split("|") if p.startswith("g=")), "")
 
 
 def risk_of(t: dict, records: dict | None, risk_params: dict | None) -> tuple[float | None, str]:
