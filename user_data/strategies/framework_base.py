@@ -242,7 +242,7 @@ RG_CODES = {"up": "u", "down": "d", "range": "r"}
 RA_CODES = {"leading": "l", "neutral": "n", "lagging": "g"}            # v2.39：开仓时的单币趋势分桶（a=）           # v2.36：入场计划里的行情状态（g=）
 
 
-def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None, asset=None) -> str:
+def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None, asset=None, route=None) -> str:
     """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。entry：limit 模式的挂单价（v2.19，可选）；
     mode：这个信号的下单方式（v2.20，auto 模式用，可选）。"""
     sv = f"{float(stop):.10g}" if stop is not None and stop == stop else "nan"
@@ -258,6 +258,8 @@ def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None,
         tag += f"|g={regime}"
     if asset is not None:                                      # v2.39：信号那根 K 线的单币趋势分桶（l / n / g；? = 未知）
         tag += f"|a={asset}"
+    if isinstance(route, str) and route.strip():               # v2.40：策略路由下开这笔的子策略（类名）
+        tag += f"|k={route.strip()[:40].replace('|', '').replace('=', '')}"
     return (tag + f"|u={user}")[:255] if user else tag
 
 
@@ -285,7 +287,7 @@ def decode_plan(tag) -> dict | None:
         return None
     return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", ""), "entry": entry, "mode": parts.get("m") or None,
             "news": parts.get("n") or None, "regime": {"u": "up", "d": "down", "r": "range"}.get(parts.get("g") or ""),
-            "asset": {"l": "leading", "n": "neutral", "g": "lagging"}.get(parts.get("a") or "")}
+            "asset": {"l": "leading", "n": "neutral", "g": "lagging"}.get(parts.get("a") or ""), "route": parts.get("k") or None}
 
 
 def _utc(s) -> pd.Timestamp:
@@ -370,13 +372,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
     def version_info(self, refresh: bool = False) -> dict:
         """代码文件哈希与最终生效参数（v2.21）。启动时计算一次并缓存。"""
         if refresh or getattr(self, "_fw_snap", None) is None:
-            import inspect
-
-            try:
-                sf = inspect.getfile(type(self))
-            except (TypeError, OSError):
-                sf = None
-            self._fw_snap = O.version_snapshot(sf, self.fw, getattr(self, "config", None) or {})
+            self._fw_snap = O.version_snapshot(self.strategy_files(), self.fw, getattr(self, "config", None) or {})
         return self._fw_snap
 
     def _live_exchange_stop(self) -> bool:
@@ -542,12 +538,12 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         rs = self.scaling_settings()                       # v2.24：弹性风险；取值无效时报错
         rg = self.regime_settings()                        # v2.35：行情状态；取值无效时报错
         RG.check_params(rg, self.regime_params)            # v2.36：params 里的策略参数必须是策略声明过的
-        if rg["slots"] is not None and not self.is_template and self.regime_slot not in set(rg["slots"].values()):
-            raise ValueError(f"fw_regime.slots 里没有这个策略的槽位（{self.regime_slot}）：设定后它永远不会开仓")
+        if rg["slots"] is not None and not self.is_template and not (self.regime_slots() & set(rg["slots"].values())):
+            raise ValueError(f"fw_regime.slots 里没有这个策略的槽位（{sorted(self.regime_slots()) or None}）：设定后它永远不会开仓")
         if rg["gate"]:
             logger.info("行情状态过滤已打开：%s；状态未知时 %s", rg["allow"], rg["unknown"])
         if rg["slots"] is not None:
-            logger.info("策略槽位：%s；本策略槽位 %s", rg["slots"], self.regime_slot)
+            logger.info("策略槽位：%s；本策略槽位 %s", rg["slots"], sorted(self.regime_slots()))
         if rg["params"]["enabled"]:
             logger.info("按行情改参数已打开：%s", rg["params"])
         self.validate_settings()                           # v2.36：策略自己的配置校验（可选）
@@ -611,6 +607,19 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         """策略自己的配置校验（v2.36，可选覆盖）：bot_start 时调用，取值无效时抛 ValueError。策略不要覆盖 bot_start。"""
         return None
 
+    def regime_slots(self) -> set:
+        """这个策略占用的槽位（v2.40）：普通策略 = {regime_slot}；策略路由 = 挂了子策略的全部槽位。"""
+        return {self.regime_slot} - {None}
+
+    def strategy_files(self) -> list:
+        """写进版本快照的策略文件（v2.40：策略路由还要加上子策略的文件）。"""
+        import inspect
+
+        try:
+            return [inspect.getfile(type(self))]
+        except (TypeError, OSError):
+            return []
+
     def take_profit_legs(self, trade: Trade) -> list[tuple[float, float, str]]:
         """分批止盈：[(R 倍数, 占初始仓位比例, 标签)]，例如 [(2.0, 0.5, "tp_2R")]。默认不分批。"""
         return []
@@ -638,7 +647,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         df["_fw_ra"] = df["regime_asset"] if "regime_asset" in df else float("nan")   # v2.39：单币趋势分桶
         delay = int(self.fw.get("research_entry_delay_bars") or 0)
         if delay > 0 and self._runmode() in RESEARCH_RUNMODES:
-            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "fw_priority")
+            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "fw_priority",
+                                "fw_route")
                     if c in df.columns]
             df[cols] = df[cols].shift(delay)
             for c in sides:
@@ -669,9 +679,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         user = df["enter_tag"][m].fillna("").astype(str) if "enter_tag" in df else pd.Series("", index=df.index[m])
         rgc = [RG_CODES.get(RG.state_name(v), "?") for v in df["_fw_rg"][m]]          # v2.36：开仓时的行情状态
         rac = [RA_CODES.get(RG.asset_name(v), "?") for v in df["_fw_ra"][m]]         # v2.39：开仓时的单币趋势分桶
+        rte = (df["fw_route"] if "fw_route" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.40：策略路由的子策略
         df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv, ev, md if isinstance(md, str) else None,
-                                              nv if isinstance(nv, str) else None, gv, av)
-                                  for sv, cv, tv, uv, ev, md, nv, gv, av in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac)]
+                                              nv if isinstance(nv, str) else None, gv, av, kv if isinstance(kv, str) else None)
+                                  for sv, cv, tv, uv, ev, md, nv, gv, av, kv in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac, rte)]
         return df
 
     # ---------------------------------------------------------- 行情状态（v2.35，fw_regime.py）
@@ -784,7 +795,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             if st["gate"]:
                 ok &= state.map(lambda v: RG.allowed(v, short, st)).astype(bool)
             if st["slots"] is not None:
-                ok &= state.map(lambda v: RG.slot_allows(v, self.regime_slot, st)).astype(bool)
+                mine = self.regime_slots()
+                ok &= state.map(lambda v: any(RG.slot_allows(v, sl, st) for sl in mine) if mine
+                                else RG.slot_allows(v, None, st)).astype(bool)
             p = st["params"]
             if p["enabled"] and p["unknown"] == "skip":
                 ok &= state.notna()

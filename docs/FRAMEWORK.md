@@ -11,6 +11,7 @@
 | 交易方向：按配置 `fw_trade_direction` / `fw_pair_directions` 清掉不允许方向的信号，下单前再查一次 | |
 | 行情状态（v2.35，`fw_regime.py`）：每根 K 线带 `regime` 列（1 上涨 / -1 下跌 / 0 震荡 / NaN 未知，加密货币看 BTC 日线）；`fw_regime.gate` 打开时按状态清掉不允许方向的信号（默认关闭） | 可选：在 `populate_entry_trend()` 里读 `regime`（`populate_indicators()` 里还没有这一列） |
 | 策略槽位与按行情改参数（v2.36）：`fw_regime.slots` 只放行当前状态槽位的策略；`fw_regime.params` 按状态覆盖参数，入场计划记开仓时的状态 `g=`，`risk_scale` 乘进单笔风险 | 可选：声明 `regime_slot`、`regime_params`；入场参数用 `regime_param(df, 名)` / `regime_param_values(名)`，离场参数用 `trade_param(trade, 名)`；自己的配置校验写在 `validate_settings()`（不要覆盖 `bot_start`） |
+| 策略路由（v2.40，`FwRouter.py` + `fw_router.py`，只在 `--strategy FwRouter` 时生效）：按 `fw_regime.slots` 每根 K 线选一个子策略的信号，入场计划记 `k=`，离场和分批止盈交回开仓的子策略，风险与名额统一计算；风险参数用主策略（第一个挂了策略的槽位）的 | 可选：声明 `regime_slot`（必须与挂的槽位同名）；周期与路由相同；子策略照常写 `populate_entry_trend` / `strategy_exit` / `take_profit_legs`，不需要知道自己被路由 |
 | 选股 / 选币（v2.39，`fw_selection.py`，默认关闭）：信号之后统一按流动性、单币趋势、强势日、延伸、止损上限、广度过滤，并写 `fw_priority`；单币趋势分桶 `regime_asset` 列（1 领先 / 0 中性 / -1 落后，`fw_regime.asset`），入场计划记 `a=` | 可选：覆盖 `selection_settings()` 改本策略的默认开关（MartinLukML05 默认打开）；不要自己调用 `_apply_selection` |
 | 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |

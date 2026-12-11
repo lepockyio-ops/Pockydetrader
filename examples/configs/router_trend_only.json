@@ -1,0 +1,5 @@
+{
+  "_说明": "v2.40 策略路由示例（只用于回测叠加）：上涨、下跌用趋势槽位，震荡空置；趋势槽位挂 MartinLukPullback。用户设定 2026-12-11。",
+  "fw_regime": {"slots": {"up": "trend", "down": "trend", "range": null}},
+  "fw_router": {"trend": "MartinLukPullback", "range": null}
+}

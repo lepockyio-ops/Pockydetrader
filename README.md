@@ -346,7 +346,7 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）�
 
 回测对比：主配置不变，开启版多叠加一份 `-c examples/configs/regime_params_luk.json`（先改成你登记过的值）。每改一组值都是一次新的研究尝试，要登记。
 
-现在一个机器人只跑一个策略：槽位只决定这个策略在哪些状态开仓。震荡策略准备好后，再加一个路由策略，把两个槽位的策略放进同一个机器人。
+策略路由（v2.40）：`--strategy FwRouter` 在同一个机器人里按状态切换子策略。配置 `fw_router` 写“槽位 → 子策略类名”（默认 `{"trend": "MartinLukPullback", "range": null}`，震荡空置，用户设定 2026-12-11）。每根 K 线只用当前状态槽位的子策略的信号；入场计划记子策略名 `k=`；离场、分批止盈交回开仓的子策略；止损、仓位、总在险风险、名额由框架统一算。子策略要声明 `regime_slot`，周期必须与路由相同（第一版不做跨周期，所以 5 分钟的 MartinLukML05 还不能挂）。只挂 Pullback 时与单独运行 Pullback 逐笔相同（OKX BTC / ETH / SOL 1h，2025-06-01 起，420 笔，已核验）。回测对比：`--strategy FwRouter -c examples/configs/router_trend_only.json`。不用路由时一个机器人仍只跑一个策略，行为不变。
 
 ### 新闻来源
 

@@ -17,14 +17,15 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-CODE_FILES = ("framework_base.py", "fw_assets.py", "fw_entry.py", "fw_sessions.py", "fw_venue.py", "fw_ops.py", "fw_news.py")
+CODE_FILES = ("framework_base.py", "fw_assets.py", "fw_entry.py", "fw_sessions.py", "fw_venue.py", "fw_ops.py", "fw_news.py",
+              "fw_regime.py", "fw_selection.py", "fw_router.py")
 SECRET_KEYS = {"key", "secret", "password", "uid", "apikey", "api_key", "walletaddress", "wallet_address", "privatekey",
                "private_key", "jwt_secret_key", "token", "username", "ws_token", "account_id", "accountid"}
 CONFIG_KEYS = ("dry_run", "trading_mode", "margin_mode", "max_open_trades", "stake_currency", "stake_amount",
                "tradable_balance_ratio", "initial_state", "unfilledtimeout", "entry_pricing", "exit_pricing", "order_types",
                "order_time_in_force", "custom_price_max_distance_ratio", "fw_trade_direction", "fw_pair_directions",
                "fw_asset_classes", "fw_entry", "fw_kill_switch", "fw_news", "fw_limits", "fw_risk_scaling", "fw_sim_only", "fw_testnet_only", "fw_tradfi_markers",
-               "pairlists", "timeframe")
+               "pairlists", "timeframe", "fw_regime", "fw_selection", "fw_router")
 RISK_KEYS = ("risk_per_trade", "max_open_risk", "stop_min_pct", "stop_max_pct", "stop_min_mode", "liq_to_stop_multiple",
              "max_position_leverage", "round_trip_cost", "funding_est", "better_fill_policy", "max_hold_days", "max_positions")
 
@@ -49,12 +50,13 @@ def canonical_hash(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
-def version_snapshot(strategy_file: str | None, fw: dict, config: dict) -> dict:
-    """{code: {文件: sha256}, params: 生效参数, params_hash, code_hash}。"""
+def version_snapshot(strategy_file, fw: dict, config: dict) -> dict:
+    """{code: {文件: sha256}, params: 生效参数, params_hash, code_hash}。strategy_file：一个文件或文件列表（v2.40：策略路由含子策略）。"""
     here = os.path.dirname(os.path.abspath(__file__))
     code = {f: _sha(os.path.join(here, f)) for f in CODE_FILES}
-    if strategy_file:
-        code["strategy:" + os.path.basename(strategy_file)] = _sha(strategy_file)
+    for sf in ([strategy_file] if isinstance(strategy_file, str) else (strategy_file or [])):
+        if sf:
+            code["strategy:" + os.path.basename(sf)] = _sha(sf)
     cfg = config or {}
     params = {"fw": fw, "config": scrub({k: cfg.get(k) for k in CONFIG_KEYS if k in cfg}),
               "exchange": scrub({k: v for k, v in (cfg.get("exchange") or {}).items()
