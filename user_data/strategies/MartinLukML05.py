@@ -1,11 +1,11 @@
-"""MartinLukML05：按知识库 ML05（Martin Luk 访谈与直播字幕）复现他的完整操作流程（v2.36）。
+"""MartinLukML05：按知识库 ML05（Martin Luk 访谈与直播字幕）复现他的完整操作流程（v2.39，原分支草稿 v2.36）。
 
 和 MartinLukPullback 是两个独立的策略，互不影响。**未经验证**：这是对他公开说法的机械化近似，不是他本人的系统；
 没有跑过回测，没有通过本框架的研究判定。所有阈值都是示例值（"luk_ml05" 配置可改），每换一组值都是一次新的研究尝试，要登记。
 规则与 ML05 原话的逐条对应见 docs/ML05_REPLICATION.md。
 
 流程（多空镜像）：
-1. 选股 / 选币（luk_selection.py，本策略默认打开）：流动性排名、日线 收盘 > EMA50 > EMA150、近期放量强势日、
+1. 选股 / 选币（fw_selection.py，本策略默认打开）：流动性排名、日线 收盘 > EMA50 > EMA150、近期放量强势日、
    不追延伸、止损上限、广度、优先级。股票合约与加密货币同一套规则，只在同一资产类别内排名。
 2. 日线背景（只用上一根已收盘日线）：EMA9 > EMA21 且 EMA21 上行（空单：反过来）。
 3. 支撑区：日线 EMA9、EMA21、从近 60 天波段高点锚定的 AVWAP（空单：EMA9、EMA21、EMA50、从波段低点锚定的 AVWAP）。
@@ -31,7 +31,7 @@ from pandas import DataFrame
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from framework_base import FrameworkStrategy  # noqa: E402
-from luk_selection import SelectionMixin, align_daily, selection_settings  # noqa: E402
+from fw_selection import align_daily, selection_settings  # noqa: E402
 
 # 全部是示例值，未经数据验证（括号里是 ML05 对应的原话依据）
 ML05_DEFAULTS = {
@@ -129,11 +129,12 @@ def _zone_hit(extreme: pd.Series, levels: list[pd.Series], st: dict, long: bool)
     return hit.fillna(False)
 
 
-class MartinLukML05(SelectionMixin, FrameworkStrategy):
+class MartinLukML05(FrameworkStrategy):
     timeframe = "5m"
     # 日线要 300 天（EMA150 + 余量）。freqtrade 回测给 informative 日线也往前多取 startup_candle_count 根日线。
     startup_candle_count = 300
     can_short = True
+    regime_slot = "trend"                                   # v2.39：趋势槽位（fw_regime.slots 用）
     # 风险设置沿用 MartinLukPullback（来源与限制见那边的注释）；改风险由用户用 fw_limits / fw_risk_scaling 覆盖。
     framework_params = {"max_position_leverage": 50, "risk_per_trade": 0.00406, "max_open_risk": 0.0203}
     risk_scaling = {"enabled": True, "max_dd_pct": 15}
@@ -143,11 +144,11 @@ class MartinLukML05(SelectionMixin, FrameworkStrategy):
         return ml05_settings(getattr(self, "config", None))
 
     def selection_settings(self) -> dict:
-        """本策略默认打开选股；配置里写 "luk_selection": {"enabled": false} 可以关掉（对比用）。"""
+        """本策略默认打开选股；配置里写 "fw_selection": {"enabled": false} 可以关掉（对比用）。框架在信号之后调用。"""
         cfg = dict(getattr(self, "config", None) or {})
-        raw = dict(cfg.get("luk_selection") or {})
+        raw = dict(cfg.get("fw_selection") or {})
         raw.setdefault("enabled", True)
-        cfg["luk_selection"] = raw
+        cfg["fw_selection"] = raw
         return selection_settings(cfg)
 
     def _pair_enabled(self, pair: str | None) -> bool:
@@ -219,9 +220,7 @@ class MartinLukML05(SelectionMixin, FrameworkStrategy):
         df.loc[short, ["enter_short", "enter_tag"]] = (1, "ml05_pullback_short")
         df.loc[short, "fw_stop"] = stop_s[short] * 1.001
         df.loc[short, "fw_entry_cap"] = c[short] * 0.999
-
-        df = self._apply_selection(df, pair)
-        return df
+        return df                                           # 选股过滤由框架在 advise_entry 里做（v2.39）
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["exit_long"], dataframe["exit_short"] = 0, 0

@@ -113,6 +113,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.36 | 策略槽位（`fw_regime.slots`，震荡槽空置、趋势槽 MartinLukPullback）与按行情改参数（`fw_regime.params`：只调上涨 / 下跌；入场参数按信号行、离场与 `risk_scale` 按开仓时状态，持仓期间不变；`risk_scale` ≤ 1）。入场计划新增 `g=` 记录开仓时行情，复盘按它拆分。默认都关闭，关闭时 MartinLukPullback 信号与 v2.35 逐行相同。用户设定 2026-12-11 |
 | v2.37 | 删除官方事件日历（美联储 FOMC、BLS、BEA；v2.25 起默认关闭）：去掉 `monitor/events_calendar.py`、`s03-events` 服务与定时器、`/etc/s03/events.env`、`s03ft events` 命令、框架的 `event_*` 参数与日历检查；宏观事件只由新闻宏观守卫处理。默认关闭时交易行为不变。用户决定 2026-12-11 |
 | v2.38 | 按开仓时行情状态复盘：组合回测的逐笔 CSV 加 `regime` 列、结果加 `by_regime`（行情 × 方向：笔数、净盈亏、胜率、每笔平均 R）；`s03ft metrics` / `status` / `daily` 输出 `by_regime`。只读统计，交易行为不变 |
+| v2.39 | 选股 / 选币并入框架：`luk_selection` 改名 `fw_selection`（旧键启动报错），由框架在策略信号之后对所有策略统一调用，默认关闭（MartinLukML05 默认打开）；合并 MartinLukML05 策略。两级趋势：市场级 `fw_regime`（BTC EMA50 + ADX），单币级 `fw_regime.asset`（收盘 > EMA50 > EMA150 = 领先，示例值），每笔入场计划记开仓时分桶 `a=`，复盘加 `by_asset`。只记录不拦信号，默认设置下交易行为不变。用户设定 2026-12-11 |
 | v2.35 | 行情状态（`fw_regime.py`）：在信息层和策略层之间按参考标的已收盘日线判断上涨 / 下跌 / 震荡（EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认；加密货币看 BTC，美股永续看自己），每根 K 线带 `regime` 列给策略用；默认只算不拦，`fw_regime.gate` 打开后按状态清掉不允许的方向（用户设定）。阈值都是示例值 |
 | v2.28 | 所有配置默认全市场（加密货币 + 美股永续）+ 流动性过滤（实盘模板与本地试跑配置也改为动态列表，美股个股事件文件不再是必要条件）；按资产类别的持仓数上限 `fw_limits.max_positions`（加密货币 5、美股永续 5，用户设定，可改、可写 null 不限）；`s03ft pairs freeze` 生成固定列表供回测、下载数据和研究矩阵使用 |
 | v2.27 | freqtrade 升级到 2026.11（要求 pandas ≥ 3.0；Hyperliquid 只减仓订单的成交数量修正；回测回撤计入合约持仓浮动盈亏；价格取整重写）。框架代码不需要改动：全部测试通过，MartinLukPullback 同一区间回测 224 笔逐笔一致，新闻触发重新评估在 dry-run 实测正常；新增 `tests/test_freqtrade_internals.py` 核对框架依赖的 freqtrade 内部行为 |

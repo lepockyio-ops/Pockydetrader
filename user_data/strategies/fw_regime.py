@@ -38,6 +38,12 @@ v2.36：策略槽位与按行情改参数（用户设定 2026-12-11：震荡一�
   - 策略用 regime_params 声明哪些参数可以按行情改（base 原值、类型、范围）；params 里写了未声明的键或越界，启动报错。
   - 入场参数按信号那根 K 线的状态取值；开仓时的状态写进入场计划（g=），离场参数和 risk_scale 按它取值，持仓期间不变。
   - 震荡不调参数（params 不接受 range）；进入震荡后已有持仓按开仓时的止盈止损走完（用户选择方案 A）。
+
+v2.39：两级趋势定义（全系统只用这一套）
+  - 市场层：上面的 regime（加密货币看 BTC 日线 EMA50 + ADX）。
+  - 单币层：regime_asset（交易对自己的日线：收盘 > EMA50 > EMA150 = leading 1；收盘 < EMA50 < EMA150 = lagging -1；
+    其余 neutral 0；EMA150 还没有值时 NaN）。参数 "fw_regime": {"asset": {"fast": 50, "slow": 150}}（示例值）。
+    入场计划记 a=（l / n / g / ?），复盘按它拆分；选币选股 fw_selection 的 trend 规则用同一个分桶。
 """
 from __future__ import annotations
 
@@ -63,7 +69,12 @@ DEFAULTS = {
     "confirm_days": 2,
     "slots": None,        # v2.36：策略槽位，例如 {"up": "trend", "down": "trend", "range": null}；None = 不按槽位过滤
     "params": None,       # v2.36：按行情改参数，见 params_settings()；None = 关闭
+    # v2.39：单币趋势分桶（第二级，看交易对自己的日线）：收盘 > EMA fast > EMA slow = leading（1），
+    # 收盘 < EMA fast < EMA slow = lagging（-1），其余 neutral（0）。来自 ML05（Martin Luk 的 Leading / Lagging 名单）；示例值。
+    # 每根 K 线带 regime_asset 列，入场计划记 a=；选币选股（fw_selection）的 trend 规则也用它。
+    "asset": {"fast": 50, "slow": 150},
 }
+ASSET_NAMES = {1: "leading", 0: "neutral", -1: "lagging"}
 STATES = ("up", "down", "range")
 PARAM_STATES = ("up", "down")          # 用户设定（2026-12-11）：震荡不调参数，只由槽位决定开不开新仓
 PARAMS_DEFAULTS = {"enabled": False, "unknown": "base"}
@@ -113,6 +124,15 @@ def settings(config: dict | None) -> dict:
             raise ValueError("fw_regime.slots 的值必须是槽位名或 null（空置）")
         st["slots"] = {k: sl.get(k) for k in STATES}       # 没写的状态 = 空置
     st["params"] = params_settings(st["params"])
+    a = st["asset"]
+    if not isinstance(a, dict) or set(a) - set(DEFAULTS["asset"]):
+        raise ValueError("fw_regime.asset 只能含 fast / slow")
+    a = {**DEFAULTS["asset"], **a}
+    _pos_int(a["fast"], "asset.fast", 2)
+    _pos_int(a["slow"], "asset.slow", 3)
+    if a["fast"] >= a["slow"] or a["slow"] > 400:
+        raise ValueError("fw_regime.asset.fast 必须小于 slow，slow ≤ 400")
+    st["asset"] = a
     return st
 
 
@@ -247,6 +267,33 @@ def daily_regime(daily: pd.DataFrame, st: dict) -> pd.DataFrame:
     d = daily[["date", "open", "high", "low", "close", "volume"]].reset_index(drop=True).copy()
     d["regime"] = confirm(raw_state(d, st), st["confirm_days"])
     return d
+
+
+def ema(s: pd.Series, n: int) -> pd.Series:
+    return s.ewm(span=int(n), adjust=False, min_periods=int(n)).mean()
+
+
+def asset_bucket(close: pd.Series, fast: int, slow: int) -> pd.Series:
+    """v2.39：单币趋势分桶（1 leading / 0 neutral / -1 lagging；慢线还没有值时 NaN）。只用当天及以前的收盘。"""
+    c = close.astype(float)
+    f, sl = ema(c, fast), ema(c, slow)
+    b = pd.Series(0.0, index=c.index)
+    b[(c > f) & (f > sl)] = 1.0
+    b[(c < f) & (f < sl)] = -1.0
+    return b.where(sl.notna())
+
+
+def daily_asset(daily: pd.DataFrame, st: dict) -> pd.DataFrame:
+    """交易对自己的日线 → 每天收盘后的趋势分桶（列名 regime，方便直接用 align 对齐）。"""
+    d = daily[["date", "close"]].reset_index(drop=True).copy()
+    d["regime"] = asset_bucket(d["close"], st["asset"]["fast"], st["asset"]["slow"])
+    return d
+
+
+def asset_name(v) -> str | None:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return None
+    return ASSET_NAMES.get(int(v))
 
 
 def align(dates: pd.Series, reg: pd.DataFrame, timeframe: str) -> np.ndarray:

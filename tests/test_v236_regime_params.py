@@ -188,7 +188,7 @@ def test_plan_records_regime_and_slots_leave_range_empty():
     out = run_entry(bare(), st)                                       # 默认：只记录状态，不拦
     assert out["enter_long"].tolist() == [1, 1, 1, 1]
     assert [F.decode_plan(t)["regime"] for t in out["enter_tag"]] == ["up", "down", "range", None]
-    assert out["enter_tag"][3].endswith("|g=?")
+    assert "|g=?" in out["enter_tag"][3]                             # v2.39 起后面还有 a=（单币趋势分桶）
     out = run_entry(bare(cfg(slots={"up": "trend", "down": "trend", "range": None})), st)
     assert out["enter_long"].tolist() == [1, 1, 0, 0]                 # 震荡空置；未知按 unknown = block
     out = run_entry(bare(cfg(slots={"up": "trend", "down": "trend", "range": None}, unknown="allow")), st)

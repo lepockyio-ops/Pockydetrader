@@ -1,4 +1,5 @@
-"""MartinLukPullback 的选股 / 选币过滤（v2.35，默认关闭，配置 "luk_selection" 打开）。
+"""框架层的选币选股（v2.39，默认关闭，配置 "fw_selection" 打开；原 luk-ml05-strategy 分支的 luk_selection，v2.35 草稿）。
+所有策略都经过它：FrameworkStrategy.advise_entry 在策略生成信号之后、方向检查和入场计划之前调用 _apply_selection。
 
 来源：知识库 ML05（Martin Luk 访谈与直播字幕）。股票和加密货币用同一套规则，排名只在同一资产类别内部比较
 （加密货币和加密货币比，美股合约和美股合约比）。
@@ -6,7 +7,8 @@
 规则（Martin 原话的机械化近似；所有阈值都是示例值，未经数据验证）：
 - liquidity：过去 20 根已收盘日线的日成交额中位数，在同类别里排前 top_pct%（他：日成交额 > 5 亿美元为第一层、1–5 亿为第二层；
   可选 min_quote_volume 绝对下限）。
-- trend：日线 收盘 > EMA50 > EMA150 才能做多（他的 Leading 名单）；收盘 < EMA50 < EMA150 才能做空（Lagging）；其余不交易。
+- trend：单币趋势分桶为 leading 才能做多、lagging 才能做空（他的 Leading / Lagging 名单）；其余不交易。
+  分桶用 fw_regime 的统一定义（v2.39：fw_regime.asset，默认 收盘 > EMA50 > EMA150），这里不再单独设参数。
 - potent：过去 lookback_days 天里出现过一次“强势日”才允许做多：当日涨幅在同类别前 top_pct%、成交额 ≥ 前 20 日均值 × vol_mult、
   收盘在 EMA50 上方（他的 Potent 扫描：入名单后等 2–3 周回撤再买）。做空是镜像（大跌日、收盘在 EMA50 下方）。
 - extension：入场时价格离上一根已收盘日线的 EMA9 不超过 max_ext_adr × ADR（他：不追延伸，回撤至少要回到日线 9 EMA 附近）。
@@ -29,6 +31,8 @@ import numpy as np
 import pandas as pd
 from pandas import DataFrame
 
+import fw_regime as RG                                 # v2.39：单币趋势分桶用统一定义
+
 logger = logging.getLogger(__name__)
 
 RULES = ("liquidity", "trend", "potent", "extension", "stop_cap", "breadth", "priority")
@@ -40,7 +44,6 @@ SELECTION_DEFAULTS = {
     "rules": list(RULES),          # 打开哪些规则
     "min_universe": 5,             # 同类别交易对少于这个数时，横截面规则（liquidity / potent / breadth / priority）不可靠，判为不通过
     "liquidity": {"days": 20, "top_pct": 50.0, "min_quote_volume": None},
-    "trend": {"fast": 50, "slow": 150},
     "potent": {"lookback_days": 15, "top_pct": 10.0, "vol_mult": 1.5},
     "extension": {"ema": 9, "max_ext_adr": 0.5},
     "stop_cap": {"adr_days": 20, "adr_frac": 0.5, "max_stop_pct": 3.0},
@@ -55,46 +58,47 @@ def _num(v, name, lo=None, hi=None, allow_none=False):
     if v is None and allow_none:
         return
     if isinstance(v, bool) or not isinstance(v, _NUM) or v != v:
-        raise ValueError(f"luk_selection.{name} 必须是数字")
+        raise ValueError(f"fw_selection.{name} 必须是数字")
     if (lo is not None and v < lo) or (hi is not None and v > hi):
-        raise ValueError(f"luk_selection.{name} 必须在 {lo}–{hi} 之间")
+        raise ValueError(f"fw_selection.{name} 必须在 {lo}–{hi} 之间")
 
 
 def selection_settings(config: dict | None) -> dict:
-    """合并并校验 luk_selection 配置。取值无效时报错：研究不能悄悄跑错方案。"""
-    raw = (config or {}).get("luk_selection") or {}
+    """合并并校验 fw_selection 配置。取值无效时报错：研究不能悄悄跑错方案。
+    返回值里的 trend（fast / slow）取自 fw_regime.asset：单币趋势只有一套定义。"""
+    raw = (config or {}).get("fw_selection") or {}
+    if "luk_selection" in (config or {}):
+        raise ValueError("luk_selection 已改名为 fw_selection（v2.39）")
+    if isinstance(raw, dict) and "trend" in raw:
+        raise ValueError("fw_selection.trend 已取消（v2.39）：单币趋势分桶的均线在 fw_regime.asset 里设")
     if not isinstance(raw, dict):
-        raise ValueError("luk_selection 必须是 JSON 对象")
+        raise ValueError("fw_selection 必须是 JSON 对象")
     unknown = set(raw) - set(SELECTION_DEFAULTS)
     if unknown:
-        raise ValueError(f"luk_selection 含未知参数：{sorted(unknown)}")
+        raise ValueError(f"fw_selection 含未知参数：{sorted(unknown)}")
     st = {}
     for k, dv in SELECTION_DEFAULTS.items():
         v = raw.get(k, dv)
         if isinstance(dv, dict):
             if not isinstance(v, dict):
-                raise ValueError(f"luk_selection.{k} 必须是 JSON 对象")
+                raise ValueError(f"fw_selection.{k} 必须是 JSON 对象")
             bad = set(v) - set(dv)
             if bad:
-                raise ValueError(f"luk_selection.{k} 含未知参数：{sorted(bad)}")
+                raise ValueError(f"fw_selection.{k} 含未知参数：{sorted(bad)}")
             v = {**dv, **v}
         st[k] = v
     if not isinstance(st["enabled"], bool):
-        raise ValueError("luk_selection.enabled 必须是 true / false")
+        raise ValueError("fw_selection.enabled 必须是 true / false")
     c = st["classes"]
     if c is not None and (not isinstance(c, list) or not all(isinstance(x, str) for x in c)):
-        raise ValueError("luk_selection.classes 必须是类别名列表或 null")
+        raise ValueError("fw_selection.classes 必须是类别名列表或 null")
     r = st["rules"]
     if not isinstance(r, list) or any(x not in RULES for x in r):
-        raise ValueError(f"luk_selection.rules 只能包含 {list(RULES)}")
+        raise ValueError(f"fw_selection.rules 只能包含 {list(RULES)}")
     _num(st["min_universe"], "min_universe", 1)
     _num(st["liquidity"]["days"], "liquidity.days", 2, 400)
     _num(st["liquidity"]["top_pct"], "liquidity.top_pct", 0.1, 100)
     _num(st["liquidity"]["min_quote_volume"], "liquidity.min_quote_volume", 0, allow_none=True)
-    _num(st["trend"]["fast"], "trend.fast", 2, 400)
-    _num(st["trend"]["slow"], "trend.slow", 3, 400)
-    if st["trend"]["fast"] >= st["trend"]["slow"]:
-        raise ValueError("luk_selection.trend.fast 必须小于 slow")
     _num(st["potent"]["lookback_days"], "potent.lookback_days", 1, 120)
     _num(st["potent"]["top_pct"], "potent.top_pct", 0.1, 100)
     _num(st["potent"]["vol_mult"], "potent.vol_mult", 0, 50)
@@ -106,6 +110,7 @@ def selection_settings(config: dict | None) -> dict:
     _num(st["breadth"]["long_min"], "breadth.long_min", 0, 1)
     _num(st["breadth"]["short_min"], "breadth.short_min", 0, 1)
     _num(st["priority"]["rs_days"], "priority.rs_days", 2, 400)
+    st["trend"] = dict(RG.settings(config)["asset"])
     return st
 
 
@@ -115,6 +120,7 @@ def _ema(s: pd.Series, n: int) -> pd.Series:
 
 def daily_features(d: DataFrame, st: dict, contract_size: float = 1.0, quote_volume: bool = False) -> DataFrame:
     """单个交易对的日线特征（只用当天及以前的数据）。quote_volume=True 表示 volume 已经是计价币成交额。"""
+
     d = d[["date", "open", "high", "low", "close", "volume"]].copy().reset_index(drop=True)
     c = d["close"].astype(float)
     qv = d["volume"].astype(float) if quote_volume else \
@@ -122,11 +128,8 @@ def daily_features(d: DataFrame, st: dict, contract_size: float = 1.0, quote_vol
     ln = int(st["liquidity"]["days"])
     out = pd.DataFrame({"date": d["date"]})
     out["med_qv"] = qv.rolling(ln, min_periods=ln).median()
-    fast, slow = _ema(c, st["trend"]["fast"]), _ema(c, st["trend"]["slow"])
-    bucket = pd.Series(0.0, index=d.index)
-    bucket[(c > fast) & (fast > slow)] = 1.0
-    bucket[(c < fast) & (fast < slow)] = -1.0
-    out["bucket"] = bucket.where(slow.notna())
+    fast = _ema(c, st["trend"]["fast"])
+    out["bucket"] = RG.asset_bucket(c, st["trend"]["fast"], st["trend"]["slow"])     # v2.39：与 regime_asset 同一个定义
     out["above_fast"] = (c > fast).astype(float).where(fast.notna())
     out["ret1"] = c.pct_change()
     out["volx"] = qv / qv.rolling(20, min_periods=20).mean().shift(1)
@@ -241,7 +244,8 @@ def align_daily(df: DataFrame, tab: DataFrame, timeframe: str) -> DataFrame:
 
 
 class SelectionMixin:
-    """给 FrameworkStrategy 子类用：populate_entry_trend 最后调用 self._apply_selection(df, pair)。"""
+    """FrameworkStrategy 的一部分（v2.39）：advise_entry 在策略信号之后调用 self._apply_selection(df, pair)。
+    策略可以覆盖 selection_settings() 改默认值（例如 MartinLukML05 默认打开）。"""
 
     _sel_cache: dict = {}
 
@@ -310,15 +314,20 @@ class SelectionMixin:
             ok_l, ok_s, prio = row_masks(work, st)
             for c in ("sel_bucket_1d", "sel_liq_pct_1d", "sel_lead_1d", "sel_lag_1d"):
                 df[c] = work[c]
-        drop_l = df["enter_long"].eq(1) & ~ok_l
+        el = df["enter_long"] if "enter_long" in df else pd.Series(0, index=df.index)
+        drop_l = el.eq(1) & ~ok_l
         drop_s = df["enter_short"].eq(1) & ~ok_s if "enter_short" in df else pd.Series(False, index=df.index)
-        df.loc[drop_l, "enter_long"] = 0
+        if "enter_long" in df:
+            df.loc[drop_l, "enter_long"] = 0
         if "enter_short" in df:
             df.loc[drop_s, "enter_short"] = 0
-        kept = df["enter_long"].eq(1) | (df["enter_short"].eq(1) if "enter_short" in df else False)
+        kept = (df["enter_long"].eq(1) if "enter_long" in df else pd.Series(False, index=df.index)) | \
+            (df["enter_short"].eq(1) if "enter_short" in df else False)
         gone = (drop_l | drop_s) & ~kept
         df.loc[gone, "enter_tag"] = ""
-        df.loc[gone, ["fw_stop", "fw_entry_cap"]] = float("nan")
+        cols = [c for c in ("fw_stop", "fw_entry_cap") if c in df]
+        if cols:
+            df.loc[gone, cols] = float("nan")
         if "priority" in st["rules"]:
             df["fw_priority"] = prio.where(kept)
         return df

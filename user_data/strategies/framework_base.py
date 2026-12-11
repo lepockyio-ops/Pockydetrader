@@ -51,6 +51,7 @@ import fw_entry as E                                   # v2.19：入场下单方
 import fw_ops as O                                     # v2.21：版本快照、执行记录、总开关
 import fw_news as N                                    # v2.22：新闻事件（信号数据列、按方向守卫、影子账本）
 import fw_regime as RG                                 # v2.35：行情状态（上涨 / 下跌 / 震荡，日线）
+from fw_selection import SelectionMixin                 # v2.39：选币选股（默认关闭，配置 fw_selection）
 from fw_sessions import make_calendar
 
 logger = logging.getLogger(__name__)
@@ -237,10 +238,11 @@ def isolated_leverage(stop_dist: float, max_lev: float, mm: float, fw: dict = FW
 
 
 PLAN_PREFIX = "fw|"
-RG_CODES = {"up": "u", "down": "d", "range": "r"}           # v2.36：入场计划里的行情状态（g=）
+RG_CODES = {"up": "u", "down": "d", "range": "r"}
+RA_CODES = {"leading": "l", "neutral": "n", "lagging": "g"}            # v2.39：开仓时的单币趋势分桶（a=）           # v2.36：入场计划里的行情状态（g=）
 
 
-def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None) -> str:
+def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None, asset=None) -> str:
     """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。entry：limit 模式的挂单价（v2.19，可选）；
     mode：这个信号的下单方式（v2.20，auto 模式用，可选）。"""
     sv = f"{float(stop):.10g}" if stop is not None and stop == stop else "nan"
@@ -254,6 +256,8 @@ def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None,
         tag += f"|n={news.strip()[:24].replace('|', '').replace('=', '')}"
     if regime is not None:                                     # v2.36：信号那根 K 线的行情状态（u / d / r；? = 未知）
         tag += f"|g={regime}"
+    if asset is not None:                                      # v2.39：信号那根 K 线的单币趋势分桶（l / n / g；? = 未知）
+        tag += f"|a={asset}"
     return (tag + f"|u={user}")[:255] if user else tag
 
 
@@ -280,7 +284,8 @@ def decode_plan(tag) -> dict | None:
     if stop != stop or stop <= 0:
         return None
     return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", ""), "entry": entry, "mode": parts.get("m") or None,
-            "news": parts.get("n") or None, "regime": {"u": "up", "d": "down", "r": "range"}.get(parts.get("g") or "")}
+            "news": parts.get("n") or None, "regime": {"u": "up", "d": "down", "r": "range"}.get(parts.get("g") or ""),
+            "asset": {"l": "leading", "n": "neutral", "g": "lagging"}.get(parts.get("a") or "")}
 
 
 def _utc(s) -> pd.Timestamp:
@@ -289,7 +294,7 @@ def _utc(s) -> pd.Timestamp:
 
 
 # ============================================================== 基类
-class FrameworkStrategy(IStrategy):
+class FrameworkStrategy(SelectionMixin, IStrategy):
     INTERFACE_VERSION = 3
     can_short = True                           # v2.13：多空都支持；实际允许哪个方向由配置 fw_trade_direction / fw_pair_directions 决定
     process_only_new_candles = True
@@ -628,10 +633,12 @@ class FrameworkStrategy(IStrategy):
         if df is None or df.empty or not ({"enter_long", "enter_short"} & set(df.columns)):
             return df
         sides = [c for c in ("enter_long", "enter_short") if c in df.columns]
+        df = self._apply_selection(df, (metadata or {}).get("pair"))   # v2.39：选币选股（默认关闭），所有策略都经过这里
         df["_fw_rg"] = df["regime"] if "regime" in df else float("nan")   # v2.36：信号行的状态，随 delay1 一起推迟
+        df["_fw_ra"] = df["regime_asset"] if "regime_asset" in df else float("nan")   # v2.39：单币趋势分桶
         delay = int(self.fw.get("research_entry_delay_bars") or 0)
         if delay > 0 and self._runmode() in RESEARCH_RUNMODES:
-            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg")
+            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "fw_priority")
                     if c in df.columns]
             df[cols] = df[cols].shift(delay)
             for c in sides:
@@ -661,9 +668,10 @@ class FrameworkStrategy(IStrategy):
         nev = (df["fw_news_ev"] if "fw_news_ev" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.22
         user = df["enter_tag"][m].fillna("").astype(str) if "enter_tag" in df else pd.Series("", index=df.index[m])
         rgc = [RG_CODES.get(RG.state_name(v), "?") for v in df["_fw_rg"][m]]          # v2.36：开仓时的行情状态
+        rac = [RA_CODES.get(RG.asset_name(v), "?") for v in df["_fw_ra"][m]]         # v2.39：开仓时的单币趋势分桶
         df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv, ev, md if isinstance(md, str) else None,
-                                              nv if isinstance(nv, str) else None, gv)
-                                  for sv, cv, tv, uv, ev, md, nv, gv in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc)]
+                                              nv if isinstance(nv, str) else None, gv, av)
+                                  for sv, cv, tv, uv, ev, md, nv, gv, av in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac)]
         return df
 
     # ---------------------------------------------------------- 行情状态（v2.35，fw_regime.py）
@@ -724,6 +732,41 @@ class FrameworkStrategy(IStrategy):
         except Exception:                                   # noqa: BLE001
             logger.exception("行情状态列生成出错（按未知处理）：%s", pair)
             df["regime"] = float("nan")
+        return self._add_asset_column(df, pair)
+
+    def regime_asset_daily(self, pair: str) -> DataFrame | None:
+        """v2.39：交易对自己的日线趋势分桶（按最后一根日线缓存）。取不到日线时返回 None。"""
+        st = self.regime_settings()
+        try:
+            daily = self.dp.get_pair_dataframe(pair, "1d")
+        except Exception:                                   # noqa: BLE001
+            daily = None
+        if daily is None or daily.empty:
+            return None
+        key = (pair, len(daily), str(daily["date"].iloc[-1]), st["asset"]["fast"], st["asset"]["slow"])
+        cache = getattr(self, "_asset_cache", None)
+        if cache is None:
+            cache = self._asset_cache = {}
+        if key not in cache:
+            for k in [k for k in cache if k[0] == pair]:
+                del cache[k]
+            cache[key] = RG.daily_asset(daily, st)
+        return cache[key]
+
+    def _add_asset_column(self, df: DataFrame, pair: str) -> DataFrame:
+        """v2.39：regime_asset 列（1 leading / 0 neutral / -1 lagging / NaN 未知），D 日日线收盘后才生效。只记录，不拦信号。"""
+        df["regime_asset"] = float("nan")
+        if not pair:
+            return df
+        try:
+            tab = self.regime_asset_daily(pair)
+            if tab is None:
+                self._regime_warn(f"asset_nodata:{pair}", "单币趋势分桶：取不到 %s 的日线，regime_asset 为未知", pair)
+                return df
+            df["regime_asset"] = RG.align(df["date"], tab, self.timeframe)
+        except Exception:                                   # noqa: BLE001
+            logger.exception("单币趋势分桶列生成出错（按未知处理）：%s", pair)
+            df["regime_asset"] = float("nan")
         return df
 
     def _apply_regime_gate(self, df: DataFrame, pair: str | None, sides: list, col: str = "regime") -> None:

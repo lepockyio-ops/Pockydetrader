@@ -1,4 +1,4 @@
-"""v2.35：MartinLukPullback 选股 / 选币过滤（luk_selection，默认关闭）。
+"""v2.39：框架层选币选股（fw_selection，默认关闭；原分支草稿 v2.35 luk_selection）。
 
 规则来自知识库 ML05（Martin Luk 字幕）：流动性排名、EMA50/150 趋势分桶、强势日（Potent）、不追延伸、止损上限、广度、优先级。
 股票合约和加密货币用同一套规则，排名只在同一资产类别内比较。这里只测规则实现与防前视，不代表规则有效。
@@ -16,7 +16,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "user_data" / "strategies"))
 
-import luk_selection as L  # noqa: E402
+import fw_selection as L  # noqa: E402
+import fw_regime as RG  # noqa: E402
 from MartinLukPullback import MartinLukPullback  # noqa: E402
 
 DAYS = 260
@@ -56,7 +57,7 @@ def hourly(n: int = 30) -> pd.DataFrame:
 
 def strat(sel: dict | None = None, data: dict | None = None, classes=None):
     s = MartinLukPullback.__new__(MartinLukPullback)
-    s.config = {"luk_selection": sel} if sel is not None else {}
+    s.config = {"fw_selection": sel} if sel is not None else {}
     data = UNIVERSE if data is None else data
     s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: data.get(p, pd.DataFrame()).copy(),
                            current_whitelist=lambda: list(data), runmode=SimpleNamespace(value="backtest"))
@@ -84,13 +85,13 @@ LOOSE = {"enabled": True, "extension": {"max_ext_adr": 20}, "potent": {"top_pct"
 # ------------------------------------------------------------------ 配置
 def test_default_off_and_validation():
     assert L.selection_settings({})["enabled"] is False
-    st = L.selection_settings({"luk_selection": {"enabled": True, "liquidity": {"top_pct": 30}}})
+    st = L.selection_settings({"fw_selection": {"enabled": True, "liquidity": {"top_pct": 30}}})
     assert st["liquidity"]["top_pct"] == 30 and st["liquidity"]["days"] == 20
     for bad in ({"foo": 1}, {"enabled": "yes"}, {"rules": ["magic"]}, {"liquidity": {"top_pct": 0}},
                 {"trend": {"fast": 150, "slow": 50}}, {"liquidity": {"x": 1}}, {"classes": "crypto"},
                 {"breadth": {"long_min": 2}}):
         with pytest.raises(ValueError):
-            L.selection_settings({"luk_selection": bad})
+            L.selection_settings({"fw_selection": bad})
 
 
 def test_disabled_keeps_signals_unchanged():
@@ -110,7 +111,7 @@ def test_trend_buckets_use_ema50_over_ema150():
 
 
 def test_cross_section_ranks_breadth_and_potent():
-    st = L.selection_settings({"luk_selection": {"potent": {"top_pct": 20}}})
+    st = L.selection_settings({"fw_selection": {"potent": {"top_pct": 20}}})
     feats = {p: L.daily_features(d, st) for p, d in UNIVERSE.items()}
     tab = L.cross_section(feats, st)
     last = {p: t.iloc[-1] for p, t in tab.items()}
@@ -121,7 +122,7 @@ def test_cross_section_ranks_breadth_and_potent():
     assert last["AAA/USDT:USDT"]["sel_pot_long"] == 1 and last["BBB/USDT:USDT"]["sel_pot_long"] == 0
     assert last["EEE/USDT:USDT"]["sel_pot_short"] == 1 and last["FFF/USDT:USDT"]["sel_pot_short"] == 0
     # 强势日超过 lookback 天就失效
-    st2 = L.selection_settings({"luk_selection": {"potent": {"lookback_days": 5, "top_pct": 20}}})
+    st2 = L.selection_settings({"fw_selection": {"potent": {"lookback_days": 5, "top_pct": 20}}})
     tab2 = L.cross_section({p: L.daily_features(d, st2) for p, d in UNIVERSE.items()}, st2)
     assert tab2["AAA/USDT:USDT"].iloc[-1]["sel_pot_long"] == 0
 
@@ -181,7 +182,7 @@ def test_stop_cap_and_extension():
     assert s._apply_selection(signals(hourly(), stop_pct=0.035), "AAA/USDT:USDT")["enter_long"].eq(0).all()  # > 3%
     s = strat({"enabled": True, "rules": ["stop_cap"], "stop_cap": {"adr_frac": 0.1}})                      # 0.1 × ADR 约 0.4%
     assert s._apply_selection(signals(hourly(), stop_pct=0.01), "AAA/USDT:USDT")["enter_long"].eq(0).all()
-    st = L.selection_settings({"luk_selection": {"enabled": True, "rules": ["extension"]}})
+    st = L.selection_settings({"fw_selection": {"enabled": True, "rules": ["extension"]}})
     tab = L.cross_section({p: L.daily_features(d, st) for p, d in UNIVERSE.items()}, st)["AAA/USDT:USDT"]
     e9, adr = tab["sel_ema_ext"].iloc[-1], tab["sel_adr"].iloc[-1]
     df = signals(hourly(2))
@@ -217,16 +218,26 @@ def test_missing_history_blocks():
     assert s._apply_selection(signals(hourly()), "AAA/USDT:USDT")["enter_long"].eq(0).all()   # 取不到日线
 
 
-def test_populate_entry_trend_calls_selection(monkeypatch):
+def test_framework_applies_selection_for_every_strategy(monkeypatch):
+    """v2.39：选股由框架在 advise_entry 里调用（策略自己不用调），信号之后、入场计划之前。"""
     s = strat()
     seen = []
     monkeypatch.setattr(MartinLukPullback, "_apply_selection", lambda self, df, pair: seen.append(pair) or df)
+    monkeypatch.setattr(MartinLukPullback, "populate_entry_trend", lambda self, df, md: signals(df))
     s.config = {"exchange": {"pair_whitelist": ["AAA/USDT:USDT"]}}
-    df = hourly()
-    df["trend_ok_1d"], df["trend_short_1d"] = 1, 0
-    df["support"], df["stop_low"], df["stop_high"] = 100.0, 99.0, 101.0
-    s.populate_entry_trend(df, {"pair": "AAA/USDT:USDT"})
-    assert seen == ["AAA/USDT:USDT"]
+    out = s.advise_entry(hourly(), {"pair": "AAA/USDT:USDT"})
+    assert seen == ["AAA/USDT:USDT"] and out["enter_tag"].str.startswith("fw|").all()
+
+
+def test_trend_rule_uses_fw_regime_asset_definition():
+    """v2.39：单币趋势只有一套定义：fw_selection 的 trend 规则用 fw_regime.asset。"""
+    st = L.selection_settings({"fw_regime": {"asset": {"fast": 20, "slow": 60}}})
+    assert st["trend"] == {"fast": 20, "slow": 60}
+    f = L.daily_features(UNIVERSE["BBB/USDT:USDT"], st)
+    ref = RG.asset_bucket(UNIVERSE["BBB/USDT:USDT"]["close"], 20, 60)
+    pd.testing.assert_series_equal(f["bucket"], ref, check_names=False)
+    with pytest.raises(ValueError, match="改名"):
+        L.selection_settings({"luk_selection": {"enabled": True}})
 
 
 # ------------------------------------------------------------------ pandas 3 + freqtrade 真实时间戳（毫秒单位）

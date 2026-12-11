@@ -53,9 +53,14 @@ def compute(trades: list[dict]) -> dict:
         if "regime" in t:
             side = "short" if t.get("is_short") else "long"
             by_regime[f"{t['regime']}·{side}"].append(t)
+    by_asset = defaultdict(list)                                 # v2.39：按开仓时的单币趋势分桶（入场计划里的 a=）
+    for t in ordered:
+        if "asset" in t:
+            by_asset[f"{t['asset']}·{'short' if t.get('is_short') else 'long'}"].append(t)
     return {"total": stats(ordered), "by_coin": {c: stats(v) for c, v in sorted(by.items())},
             "by_tag": {k: stats(v) for k, v in sorted(by_tag.items())},
             "by_regime": {k: stats(v) for k, v in sorted(by_regime.items())},
+            "by_asset": {k: stats(v) for k, v in sorted(by_asset.items())},
             "evidence": "已核验事实（由日志或交易记录逐笔计算）；n < 30 时任何结论都属证据不足"}
 
 
@@ -72,6 +77,9 @@ def to_markdown(m: dict, title: str) -> str:
     if m.get("by_regime"):
         lines += ["", "| 开仓时行情·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
         lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_regime"].items()]
+    if m.get("by_asset"):
+        lines += ["", "| 开仓时单币趋势·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_asset"].items()]
     t = m["total"]
     if t.get("r_unknown"):
         lines += ["", f"初始风险没有记录 {t['r_unknown']} 笔（净盈亏 {t['r_unknown_pnl']}）：期望值（R）只按有记录的 {t['r_known']} 笔计算，"
@@ -176,11 +184,29 @@ def from_freqtrade(trades: list[dict], init_risk: dict[int, float] | None = None
                     "r": round(r, 3) if r is not None else None, "risk_source": src,
                     "r_est": round(r_est, 3) if r_est is not None else None, "exit_reason": t.get("exit_reason"),
                     "close_time": t.get("close_date"), "tag": strategy_tag(t.get("enter_tag")),
-                    "regime": entry_regime(t.get("enter_tag")), "is_short": bool(t.get("is_short"))})
+                    "regime": entry_regime(t.get("enter_tag")), "asset": entry_asset(t.get("enter_tag")),
+                    "is_short": bool(t.get("is_short"))})
     return out
 
 
 REGIME_NAMES = {"u": "上涨", "d": "下跌", "r": "震荡", "?": "未知"}
+
+
+ASSET_NAMES = {"l": "领先", "n": "中性", "g": "落后", "?": "未知"}
+
+
+def _plan_field(enter_tag, key: str) -> str | None:
+    s = str(enter_tag or "")
+    if not s.startswith("fw|"):
+        return None
+    head = s.split("|u=", 1)[0]
+    return next((p[len(key) + 1:] for p in head.split("|") if p.startswith(key + "=")), None)
+
+
+def entry_asset(enter_tag) -> str:
+    """入场计划里开仓时的单币趋势分桶（v2.39 的 a= 字段：领先 / 中性 / 落后）；v2.39 以前的交易记为“未记录”。"""
+    v = _plan_field(enter_tag, "a")
+    return "未记录" if v is None else ASSET_NAMES.get(v, "未知")
 
 
 def entry_regime(enter_tag) -> str:

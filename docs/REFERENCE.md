@@ -91,21 +91,23 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
 - V1–V3 不再有 3R 目标。没到 3R 的交易只会在止损处离场，或者在框架的最长持有天数到期时离场（MartinLukPullback 默认不设最长持有天数）。
 - `daily_pullback` 还没有实现规格里的 AVWAP、成交量条件和跨币种强度排名。
 
-## MartinLukPullback 选股 / 选币过滤（v2.35，2026-12-09，默认关闭）
+## 选股 / 选币过滤 `fw_selection`（v2.35 起，v2.39 并入框架，默认关闭）
 
-来源：知识库 `knowledge/strategy-dev/martin_luk/ML05`（Martin Luk 访谈与直播字幕）。代码在 `user_data/strategies/luk_selection.py`，
-`MartinLukPullback.populate_entry_trend()` 最后调用。**未经验证**：规则是他原话的机械化近似，阈值全部是示例值。打开后每一组参数都是一次新的研究尝试，要登记。
+来源：知识库 `knowledge/strategy-dev/martin_luk/ML05`（Martin Luk 访谈与直播字幕）。代码在 `user_data/strategies/fw_selection.py`。
+v2.39 起是框架能力：配置键 `fw_selection`（原 `luk_selection`，旧键启动报错提示改名），由框架在 `advise_entry()` 里、策略信号之后对**所有**策略统一调用，
+策略不用自己调用。MartinLukML05 默认打开，其他策略默认关闭。**未经验证**：规则是他原话的机械化近似，阈值全部是示例值。打开后每一组参数都是一次新的研究尝试，要登记。
 
 | 规则（`rules` 里的名字） | 做多 | 做空 | 默认值（示例值） |
 |---|---|---|---|
 | `liquidity` | 过去 20 根已收盘日线的日成交额中位数，在同类别里排前 `top_pct`% | 同左 | 前 50%；`min_quote_volume` 不设 |
-| `trend` | 日线 收盘 > EMA50 > EMA150（Leading） | 收盘 < EMA50 < EMA150（Lagging） | 50 / 150 |
+| `trend` | 单币趋势分桶 = 领先（日线 收盘 > EMA50 > EMA150） | 分桶 = 落后（收盘 < EMA50 < EMA150） | 均线周期取 `fw_regime.asset`（50 / 150）；v2.39 起 `fw_selection.trend` 参数取消 |
 | `potent` | 过去 15 天出现过强势日：涨幅在同类别前 10%、成交额 ≥ 前 20 日均值 × 1.5、收盘在 EMA50 上方 | 镜像：大跌日、收盘在 EMA50 下方 | 15 天、10%、1.5 倍 |
 | `extension` | 价格 ≤ 上一根日线 EMA9 ×（1 + 0.5 × ADR） | 价格 ≥ EMA9 ×（1 − 0.5 × ADR） | EMA9、0.5 |
 | `stop_cap` | 止损距离 ≤ min(0.5 × 20 日 ADR, 3%) | 同左 | 0.5、3% |
 | `breadth` | 同类别 Leading 占比 ≥ 30% | 同类别 Lagging 占比 ≥ 30% | 0.3 / 0.3 |
 | `priority` | 写 `fw_priority` = 流动性排名分 + 30 日相对强度排名分；名额不够时框架按它分配 | 相对强度取反 | 30 天 |
 
+- **两级趋势（v2.39）：** 市场级是 `fw_regime` 的 `regime`（加密货币看 BTC 日线 EMA50 + ADX），单币级是 `fw_regime.asset` 的 `regime_asset`（1 领先 / 0 中性 / -1 落后）。两级定义都在 `fw_regime.py`。不论 `fw_selection` 开不开，每笔入场计划都记开仓时的单币分桶 `a=`（l / n / g / ? 未知），复盘按“分桶 × 方向”拆分（`s03ft metrics` 的 `by_asset`、组合回测结果的 `by_asset`）。分桶只记录，不拦信号；拦信号的是 `fw_selection` 的 `trend` 规则。
 - **股票与加密同一套规则：** 排名、强势日、广度只在同一资产类别（`position_class`）内部比较。`classes: ["crypto"]` 表示只过滤加密货币。
 - 同类别能分类的交易对少于 `min_universe`（默认 5）时，横截面规则（liquidity、potent、breadth）判为不通过。之前回测用的 OKX 美股合约只有 5 个，正好在下限上。
 - 美股合约用的是**合约自己的**成交额和价格，不是标的股票的（缺美股日线数据源）。
@@ -117,7 +119,7 @@ v2.23 把它设为默认策略只是方便运行；它没有通过本框架的�
 回测对比（叠加示例配置）：
 
 ```
-freqtrade backtesting -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json -c examples/configs/luk_selection_on.json \
+freqtrade backtesting -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json -c examples/configs/fw_selection_on.json \
   --strategy MartinLukPullback --timeframe 1h --timerange <起点>-
 ```
 

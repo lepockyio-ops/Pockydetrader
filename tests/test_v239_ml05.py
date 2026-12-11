@@ -1,4 +1,4 @@
-"""v2.36：MartinLukML05（按 ML05 复现 Martin Luk 的完整流程：选股 → 日线背景 → 下杀到支撑 → 5 分钟触发 → LOD 止损 → 分批 + 9 EMA 跟踪）。
+"""v2.39：MartinLukML05（原分支草稿 v2.36）（按 ML05 复现 Martin Luk 的完整流程：选股 → 日线背景 → 下杀到支撑 → 5 分钟触发 → LOD 止损 → 分批 + 9 EMA 跟踪）。
 
 只测规则实现、止损选择、离场与防前视，不代表策略有效。
 """
@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "user_data" / "strategies"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import luk_selection as L  # noqa: E402
+import fw_selection as L  # noqa: E402
 import MartinLukML05 as M  # noqa: E402
-from test_v235_luk_selection import D0, DAYS, UNIVERSE  # noqa: E402
+from test_v239_fw_selection import D0, DAYS, UNIVERSE  # noqa: E402
 
 UP, DN = "AAA/USDT:USDT", "EEE/USDT:USDT"
 DAY = D0 + pd.Timedelta(days=DAYS)          # 最后一根日线的次日
@@ -27,7 +27,7 @@ DAY = D0 + pd.Timedelta(days=DAYS)          # 最后一根日线的次日
 
 def strat(cfg: dict | None = None, data: dict | None = None):
     s = M.MartinLukML05.__new__(M.MartinLukML05)
-    s.config = {"luk_selection": {"enabled": False}} if cfg is None else cfg
+    s.config = {"fw_selection": {"enabled": False}} if cfg is None else cfg
     data = UNIVERSE if data is None else data
     s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: data.get(p, pd.DataFrame()).copy(),
                            current_whitelist=lambda: list(data), runmode=SimpleNamespace(value="backtest"))
@@ -58,8 +58,9 @@ def bars(level: float, long: bool = True, shift: float = 0.0, wick: float | None
 
 
 def run(s, df, pair):
+    """策略信号 + 框架的选股过滤（v2.39 起由 advise_entry 调用 _apply_selection）。"""
     ind = s.populate_indicators(df, {"pair": pair})
-    return s.populate_entry_trend(ind, {"pair": pair})
+    return s._apply_selection(s.populate_entry_trend(ind, {"pair": pair}), pair)
 
 
 # ------------------------------------------------------------------ 配置与日线
@@ -139,7 +140,7 @@ def test_daily_context_only_from_previous_close():
 
 def test_selection_applies_by_default():
     e9 = last_daily(UP)["d_ema9"]
-    cfg = {"luk_selection": {"potent": {"top_pct": 20}}}                       # 测试只有 6 个币
+    cfg = {"fw_selection": {"potent": {"top_pct": 20}}}                       # 测试只有 6 个币
     assert run(strat(cfg), bars(e9), UP)["enter_long"].sum() > 0                 # AAA 通过全部选股规则
     e9b = M.ml05_daily(UNIVERSE["BBB/USDT:USDT"], M.ml05_settings({})).iloc[-1]["d_ema9"]
     assert run(strat(cfg), bars(e9b), "BBB/USDT:USDT")["enter_long"].eq(0).all()   # 没有强势日 → 被选股过滤
@@ -197,13 +198,13 @@ def test_short_time_exit_and_trail():
 
 def test_freqtrade_millisecond_timestamps_ml05():
     """回归：走 freqtrade 的 ohlcv_to_dataframe（pandas 3 下 date 为毫秒单位），ML05 不能崩，且结果和纳秒数据一致。"""
-    from test_v235_luk_selection import ft_frame
+    from test_v239_fw_selection import ft_frame
     ms_data = {p: ft_frame(d, "1d") for p, d in UNIVERSE.items()}
     e9 = last_daily(UP)["d_ema9"]
     df = bars(e9)
     df_ms = ft_frame(df, "5m")
     assert str(df_ms["date"].dtype).startswith("datetime64[ms")
-    cfg = {"luk_selection": {"enabled": True, "potent": {"top_pct": 20}}}
+    cfg = {"fw_selection": {"enabled": True, "potent": {"top_pct": 20}}}
     ref = run(strat(cfg), df, UP)
     got = run(strat(cfg, ms_data), df_ms, UP)
     for col in ("enter_long", "enter_short", "fw_stop", "d_ema9"):

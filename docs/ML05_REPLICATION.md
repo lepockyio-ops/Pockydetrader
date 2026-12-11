@@ -1,8 +1,8 @@
 # MartinLukML05 复现说明（给 agent 用）
 
-- 版本：v2.36（2026-12-10）
-- 代码：`user_data/strategies/MartinLukML05.py`（策略）、`user_data/strategies/luk_selection.py`（选股 / 选币）
-- 测试：`tests/test_v236_luk_ml05.py`、`tests/test_v235_luk_selection.py`
+- 版本：v2.39（2026-12-11；选股并入框架，配置键改为 `fw_selection`）
+- 代码：`user_data/strategies/MartinLukML05.py`（策略）、`user_data/strategies/fw_selection.py`（选股 / 选币，框架统一调用）
+- 测试：`tests/test_v239_ml05.py`、`tests/test_v239_fw_selection.py`
 - 依据：项目知识库 `knowledge/strategy-dev/martin_luk/ML05_video_subtitles_strategy_and_selection.md`（Martin Luk 访谈与直播字幕的提炼）。下文的“原话”指 ML05 里标为【原话】的内容。
 - **性质：** 对他公开说法的机械化近似，不是他本人的系统。没有跑过回测，没有通过研究判定（G1–G8），不能直接上实盘。所有阈值都是**示例值**。
 
@@ -10,12 +10,12 @@
 
 | 步骤 | 代码规则 | 配置 | 对应的原话（ML05 节号） | 近似程度 |
 |---|---|---|---|---|
-| 选股：流动性 | 20 日成交额中位数在同类别前 50% | `luk_selection.liquidity` | 日成交额 > 5 亿为第一层、1–5 亿为第二层；同主题优先成交额最高（3.2、3.3） | 用相对排名代替美元门槛 |
-| 选股：趋势分桶 | 收盘 > EMA50 > EMA150 才做多，反之才做空 | `luk_selection.trend` | Leading / Lagging 名单的“两条规则”（3.2） | 与原话一致 |
-| 选股：强势日 | 近 15 天有过放量大涨（同类前 10%、成交额 ≥ 1.5 倍），空单镜像 | `luk_selection.potent` | Potent 扫描；入名单后等 2–3 周回撤（3.1） | 阈值是示例值 |
-| 选股：不追延伸 | 价格 ≤ 日线 EMA9 ×（1 + 0.5 × ADR） | `luk_selection.extension` | 回撤至少回到日线 9 EMA 附近；日线延伸时只回踩小时均线是 12 月亏损的典型（2.2a） | 近似 |
-| 选股：广度 | 同类别 Leading 占比 ≥ 30% 才做多，Lagging ≥ 30% 才做空 | `luk_selection.breadth` | 看三个名单里各有多少只（2.6） | 他是主观判断，阈值是示例值 |
-| 选股：优先级 | `fw_priority` = 流动性排名 + 30 日相对强度排名 | `luk_selection.priority` | 主题内优先相对强度和成交额最高的（3.5） | 近似 |
+| 选股：流动性 | 20 日成交额中位数在同类别前 50% | `fw_selection.liquidity` | 日成交额 > 5 亿为第一层、1–5 亿为第二层；同主题优先成交额最高（3.2、3.3） | 用相对排名代替美元门槛 |
+| 选股：趋势分桶 | 收盘 > EMA50 > EMA150 才做多，反之才做空 | `fw_selection.trend`（周期取 `fw_regime.asset`） | Leading / Lagging 名单的“两条规则”（3.2） | 与原话一致 |
+| 选股：强势日 | 近 15 天有过放量大涨（同类前 10%、成交额 ≥ 1.5 倍），空单镜像 | `fw_selection.potent` | Potent 扫描；入名单后等 2–3 周回撤（3.1） | 阈值是示例值 |
+| 选股：不追延伸 | 价格 ≤ 日线 EMA9 ×（1 + 0.5 × ADR） | `fw_selection.extension` | 回撤至少回到日线 9 EMA 附近；日线延伸时只回踩小时均线是 12 月亏损的典型（2.2a） | 近似 |
+| 选股：广度 | 同类别 Leading 占比 ≥ 30% 才做多，Lagging ≥ 30% 才做空 | `fw_selection.breadth` | 看三个名单里各有多少只（2.6） | 他是主观判断，阈值是示例值 |
+| 选股：优先级 | `fw_priority` = 流动性排名 + 30 日相对强度排名 | `fw_selection.priority` | 主题内优先相对强度和成交额最高的（3.5） | 近似 |
 | 日线背景 | 上一根日线 EMA9 > EMA21 且 EMA21 比 5 天前高（空单反之） | `luk_ml05.slope_days` | 回撤到“上行”的 9/21 EMA（2.2a） | 近似 |
 | 支撑区 | 日线 EMA9、EMA21、近 60 天波段高点锚定的 AVWAP；空单加 EMA50、用波段低点锚定 | `touch_tol`、`undercut_tol`、`avwap_lookback` | 支撑位是 9/21 EMA、AVWAP、前高；空单理想形态是反弹到 50 EMA（2.2a、2.2d） | **AVWAP 锚点他是手动微调的（C3），这里只能用机械规则** |
 | 盘中下杀 | 当天（UTC）到目前为止的最低价落在某条支撑线的 −2% 到 +0.5% 之间 | 同上 | 开盘后快速下杀到支撑再收回；先跌破再收回更好（2.2c） | 加密没有开盘，用 UTC 日代替 |
@@ -70,10 +70,10 @@ s03ft lab idea holdout --id <id> --start <日期>
 freqtrade backtesting -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json \
   --strategy MartinLukML05 --timeframe 5m --timerange <起点>-
 # 对比：关掉选股
-#   叠加一份 {"luk_selection": {"enabled": false}} 的配置文件
+#   叠加一份 {"fw_selection": {"enabled": false}} 的配置文件
 ```
 
-改任何阈值都写进配置（`luk_ml05`、`luk_selection`），不要改代码里的默认值；每换一组值都是一次新的尝试，要登记。
+改任何阈值都写进配置（`luk_ml05`、`fw_selection`），不要改代码里的默认值；每换一组值都是一次新的尝试，要登记。
 
 ## 6. 建议的第一轮对比（看结果前固定）
 
