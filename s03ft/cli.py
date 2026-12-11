@@ -154,6 +154,7 @@ def metrics_info(inbox: Path = INBOX) -> dict:
     except ValueError:
         return {"ok": False, "error": "metrics.json 无效"}
     return {"ok": "error" not in m, "total": m.get("total"), "by_coin": m.get("by_coin"),
+            "by_regime": m.get("by_regime"),                    # v2.38：开仓时行情 × 方向（monitor/review_metrics.py）
             "age_hours": round((time.time() - p.stat().st_mtime) / 3600, 1)}
 
 

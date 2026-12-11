@@ -20,7 +20,7 @@ metadata: { "openclaw": { "requires": { "bins": ["s03ft"] } } }
 
 ## 每日流程（被“每日例行”唤醒时）
 1. 运行 `s03ft daily`。
-2. 按输出给 Pocky 写摘要：服务状态；dry_run 与运行状态（来自 gate）；持仓；24 小时告警数；`problems` 原文。
+2. 按输出给 Pocky 写摘要：服务状态；dry_run 与运行状态（来自 gate）；持仓；24 小时告警数；按开仓时行情的拆分（`metrics.by_regime` 原文，不要自己补数字）；`problems` 原文。
 3. `problems` 不为空时，按下面的故障流程处理对应服务；不要自己修改任何文件。
 
 ## 故障流程（被“服务 X 进入 failed 状态”唤醒时）
