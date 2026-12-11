@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -16,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def cli(monkeypatch, tmp_path):
     monkeypatch.setenv("S03FT_DRY_RUN", "1")
     monkeypatch.setenv("S03FT_INBOX", str(tmp_path / "inbox"))
-    monkeypatch.setenv("S03_EVENTS_FILE", str(tmp_path / "events.json"))
     import importlib
 
     import s03ft.cli as c
@@ -56,17 +54,6 @@ def test_gate_pause_requires_reason(cli, capsys):
     assert c.main(["gate", "pause", "资金费率异常"]) == 0
 
 
-def test_events_freshness(cli):
-    c, tmp = cli
-    f = tmp / "events.json"
-    assert not c.events_info(f)["ok"]
-    f.write_text(json.dumps({"ok": True, "sources": {"fed": {"ok": True, "issues": []}},
-                             "events": [{"time_utc": "2099-01-01T00:00:00Z", "kind": "US_CPI"}], "changes": []}))
-    assert c.events_info(f)["ok"] and c.events_info(f)["next_events"][0]["kind"] == "US_CPI"
-    os.utime(f, (time.time() - 80 * 3600,) * 2)
-    assert not c.events_info(f)["ok"]
-
-
 def test_daily_summary_reports_problems(cli, capsys):
     c, tmp = cli
     (tmp / "inbox").mkdir()
@@ -76,7 +63,8 @@ def test_daily_summary_reports_problems(cli, capsys):
          "rule": "shock_1m"}) + "\n")
     rc = c.main(["daily"])
     out = json.loads(capsys.readouterr().out)
-    assert rc == 1 and "事件文件不新鲜或有来源异常" in out["problems"]
+    assert rc == 1 and any("美股财报日历" in p for p in out["problems"])
+    assert "events" not in out and not any("事件文件" in p for p in out["problems"])   # v2.37：官方日历已删除
     assert out["metrics"]["total"] == {"n": 3} and out["alerts_24h"] == {"warning:shock_1m": 1}
 
 

@@ -130,7 +130,6 @@ flowchart TB
 | 行情状态 | 只算不拦：每根 K 线带 `regime` 列（加密货币看 BTC 日线：EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认）；按状态限制方向的开关 `fw_regime.gate` 关闭 | 参考 BTC、只算不拦：用户设定；指标阈值是示例值 |
 | 新闻守卫 | 开启（有新闻文件时）：利空拦做多、利好拦做空、交易所级事件（任何交易所）只拦做多 | 示例值（交易所级：用户设定） |
 | 宏观数据守卫 | 开启：快讯确认的 CPI、非农、议息等发布前 120 分钟到后 60 分钟不开新仓 | 示例值 |
-| 官方事件日历 | 关闭（可选） | 用户设定 |
 | 新闻驱动的实盘下单 | 关闭（实盘只写影子账本；模拟盘可下单） | 用户设定 |
 | 总开关（当日回撤平仓） | 关闭；开启后按实时标记价计算浮亏，触发时撤掉入场挂单 | 用户设定 |
 | 回撤保护 | 7 天内 6 次止损暂停 1 天；1 日回撤 2%、7 日回撤 4% 暂停；平仓后冷却 60 分钟 | 示例值 |
@@ -174,7 +173,7 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | `/etc/s03/ft-trader.env` | 交易所 API Key、freqtrade API 账号 | 只能是你 |
 | `/etc/s03/testnet-<交易所>.env` 或 `~/.config/s03/testnet-<交易所>.env` | 官方模拟盘凭据，权限 600 | 只能是你 |
 | `/etc/s03/blockbeats.env` | BlockBeats API Key（只放这一个） | 你 |
-| `/etc/s03/heartbeat.env`；`/etc/s03/events.env` | 外部心跳地址；官方日历需要的联系邮箱（只在开启官方日历时需要） | 你 |
+| `/etc/s03/heartbeat.env` | 外部心跳地址 | 你 |
 | `monitor/monitor.toml`（由 `monitor.example.toml` 复制） | 告警阈值、重点盯行情的交易对（止损缺失、部分成交等持仓类告警覆盖全部持仓） | 你 |
 | OpenClaw 配置（合并 `deploy/openclaw/openclaw.s03.json5`） | hooks token、模型 id、Vibe-Trading 开关 | 你 |
 | `/etc/s03/vibe-trading.env` | 只放大模型配置，绝不放交易所密钥 | 你 |
@@ -375,13 +374,7 @@ EQN 的正文是自动抓取和机器翻译，可能不准确。EQN 没有公开
 
 所有类别、时长、关键词规则都是示例值。改规则前后都要用 `news replay` 检查误报。
 
-### 可选：官方事件日历
-
-FOMC、BLS、BEA 日历由 `s03-events` 生成，默认不参与交易。设环境变量 `S03_EVENT_CALENDAR_GUARD=1` 后：
-- 日历时间前 120 分钟到后 60 分钟不开新仓；
-- 日历不可用时拒绝入场。
-
-和新闻宏观守卫同时开启时，任一条件满足就拦。
+v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只由上面的新闻宏观守卫处理。
 
 ### 资产类别事件
 

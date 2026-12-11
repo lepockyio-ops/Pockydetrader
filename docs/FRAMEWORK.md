@@ -11,9 +11,9 @@
 | 交易方向：按配置 `fw_trade_direction` / `fw_pair_directions` 清掉不允许方向的信号，下单前再查一次 | |
 | 行情状态（v2.35，`fw_regime.py`）：每根 K 线带 `regime` 列（1 上涨 / -1 下跌 / 0 震荡 / NaN 未知，加密货币看 BTC 日线）；`fw_regime.gate` 打开时按状态清掉不允许方向的信号（默认关闭） | 可选：在 `populate_entry_trend()` 里读 `regime`（`populate_indicators()` 里还没有这一列） |
 | 策略槽位与按行情改参数（v2.36）：`fw_regime.slots` 只放行当前状态槽位的策略；`fw_regime.params` 按状态覆盖参数，入场计划记开仓时的状态 `g=`，`risk_scale` 乘进单笔风险 | 可选：声明 `regime_slot`、`regime_params`；入场参数用 `regime_param(df, 名)` / `regime_param_values(名)`，离场参数用 `trade_param(trade, 名)`；自己的配置校验写在 `validate_settings()`（不要覆盖 `bot_start`） |
-| 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、可选的官方日历守卫、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
+| 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |
-| 监控告警、官方事件日历、复盘指标、研究矩阵、`s03ft` 命令、OpenClaw 运维、一键部署 | 可选 `framework_params`：覆盖框架默认值 |
+| 监控告警、复盘指标、研究矩阵、`s03ft` 命令、OpenClaw 运维、一键部署 | 可选 `framework_params`：覆盖框架默认值 |
 
 ## 接入策略
 
@@ -67,8 +67,7 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
 - **宏观事件守卫并入新闻（v2.25）**：`fwresearch/news_events.macro_events_for_item` 逐句识别美国宏观数据 / 美联储关键词，
   预告（`SCHEDULE` + 时间表达，北京时间或 ET / UTC）生成 `scheduled_utc`，确认（`RELEASED`）按快讯时间；事件 `target = "*:<类别>"`、
   `category = "macro"`、`bias = "neutral"`。BlockBeats / Odaily 写进 `news_blocks.json`（`build_blocks`），EQN 写进 `news_events.json`。
-  `fw_news.guard` 先查 `in_macro_window`（收到之前不算知道），命中拦全部方向。官方日历 `_calendar` 在 `event_calendar_guard = False`
-  （默认）时直接放行、不返回时间。
+  `fw_news.guard` 先查 `in_macro_window`（收到之前不算知道），命中拦全部方向。（官方事件日历守卫 v2.37 已删除。）
 - **按审查修复（v2.31）**：
   - `fw_assets.entry_block`：休市可开仓时，`next_open − now` 小于 `entry_after_open_min` → “开盘前缓冲”；
     `now − cal.prev_close(now)` 小于 `entry_before_close_min` → “收盘后缓冲”（`NyseCalendar.prev_close` 新增）。
@@ -179,7 +178,5 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
 - **相关性（v2.6）**：框架在 `informative_pairs()` 里固定订阅白名单全部交易对的日线（子类覆盖时要合并 `super().informative_pairs()`）；
   日线缺失、不足 31 根或算不出相关系数时拒绝入场。回测需要先下载 1d 数据。
 - **周期**：`timeframe` 只写在策略里。配置里写了会覆盖策略（freqtrade 规定配置优先）；`s03ft doctor` 会检查。
-- **事件日历**：`event_file_required` 为真（实盘默认）时，未配置或找不到文件、文件损坏或时间非法、超过 3 天未更新、所有来源失败、
-  某个失败来源没有沿用到事件、覆盖区间不含现在，都拒绝入场。部分来源失败但沿用了上一版事件时放行并告警。
 - 框架的止损用 freqtrade 的 `stop_loss_abs`；`initial_stop_loss_abs` 是兜底的 −99% 止损，不代表策略止损（复盘指标已按此计算 R）。
 - `s03` 是框架的命名空间（包名、服务名、agent 名），与策略无关。原 S-03 策略在 git 历史 v1.x 中。

@@ -42,9 +42,6 @@ def main() -> int:
             json.dump(data, f, ensure_ascii=False, indent=1)
     if os.path.exists(ALERTS):
         shutil.copyfile(ALERTS, os.path.join(out, "alerts.jsonl"))
-    events = os.environ.get("S03_EVENTS_FILE", "/var/lib/s03-events/events.json")
-    if os.path.exists(events):
-        shutil.copyfile(events, os.path.join(out, "events.json"))
     # 复盘指标由程序计算（monitor/review_metrics.py），复盘 agent 只读结果
     sys.path.insert(0, os.environ.get("S03_FT_MONITOR_DIR", "/opt/s03/ft-s03/monitor"))
     try:

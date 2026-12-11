@@ -21,7 +21,7 @@
   - 仓位：单笔风险 = 权益 × risk_per_trade（含往返成本与资金费预留）；名义价值 ≤ 1 倍权益；
     v2.23：risk_per_trade 与 max_open_risk 没有默认值，必须在配置 fw_limits 设定；corr_threshold、max_hold_days 默认关闭；
   - 杠杆：强平距离 ≥ liq_to_stop_multiple × 止损距离，且 ≤ max_position_leverage 与交易所上限；
-  - 入场前检查：新闻守卫（v2.25 含宏观发布窗口）、可选的官方日历守卫（事件窗口与日历有效性，默认关闭）、
+  - 入场前检查：新闻守卫（v2.25 含宏观发布窗口；官方事件日历守卫 v2.37 已删除）、
     总在险风险 ≤ max_open_risk、与已持仓相关性 ≤ corr_threshold。检查本身出错一律拒绝入场；
   - 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却）；
   - 资产类别（v2.14，fw_assets.py）：配置 fw_asset_classes 把交易对归到某个类别（例如 us_equity），按交易日历限制开仓时段、
@@ -79,15 +79,6 @@ FW_DEFAULTS = {
     # 同方向净敞口上限（v2.29，审查中 4）：加密货币持仓按各币对 BTC 的 β（30 日日收益）折算，同方向合计风险最多相当于几笔单笔风险。
     # 例：持有 3 笔 β≈1 的多单后，第 4 笔 β≈1 的多单会让净敞口 ≈ 4 > 3，被拒绝；反方向的单（对冲）不受限。示例值；null 关闭。
     "max_net_exposure_r": 3.0,
-    # 官方事件日历守卫（v2.25 起可选、默认关闭）：宏观事件守卫并入新闻（fw_news.macro_guard：快讯确认了发布时间才拦）。
-    # 打开（S03_EVENT_CALENDAR_GUARD=1 或 framework_params）后恢复 v2.24 以前的行为：日历时间前后不开仓，日历不可用时拒绝入场。
-    "event_calendar_guard": os.environ.get("S03_EVENT_CALENDAR_GUARD", "0") == "1",
-    "event_times_utc": [],
-    "event_before_min": 120,
-    "event_after_min": 60,
-    "event_file": os.environ.get("S03_EVENTS_FILE", ""),
-    "event_file_max_age_days": 3.0,
-    "event_file_required": os.environ.get("S03_EVENTS_REQUIRED", "1") == "1",   # 回测时设为 0
     # 新闻事件（v2.22 起既是信号数据，也是按方向的守卫，见 fw_news.py）：
     #   news_file：BlockBeats / Odaily 每 5 分钟写的 news_blocks.json（s03-news 定时器）；
     #   news_events_file：EQN 事件触发进程实时写的 news_events.json（s03-news-eqn 服务）；
@@ -994,74 +985,6 @@ class FrameworkStrategy(IStrategy):
         except Exception:                                   # noqa: BLE001
             return None
 
-    # ---------------------------------------------------------- 事件日历（有效性校验，出问题就拒绝入场）
-    _events_cache: tuple = (None, None)
-
-    def _load_calendar_file(self, f: str) -> dict:
-        """解析并缓存事件文件（按修改时间）。返回 {"error", "times", "ok", "sources", "generated_at", "horizon_days"}。"""
-        mt = os.path.getmtime(f)
-        if FrameworkStrategy._events_cache[0] == (f, mt):
-            return FrameworkStrategy._events_cache[1]
-        info: dict = {"error": None, "times": []}
-        try:
-            data = json.load(open(f, encoding="utf-8"))
-            if not isinstance(data, dict) or not isinstance(data.get("events"), list):
-                raise ValueError("缺少 events 列表")
-            info["times"] = [_utc(e["time_utc"]) for e in data["events"]]
-            info["ok"] = data.get("ok")
-            info["sources"] = data.get("sources") or {}
-            info["generated_at"] = _utc(data["generated_at"]) if data.get("generated_at") else None
-            info["horizon_days"] = data.get("horizon_days")
-        except (OSError, ValueError, KeyError, TypeError) as e:          # pandas 的日期解析错误是 ValueError 子类
-            info = {"error": f"事件文件无效：{type(e).__name__}", "times": []}
-        FrameworkStrategy._events_cache = ((f, mt), info)
-        return info
-
-    def _calendar(self, now: datetime | None = None) -> tuple[bool, str, list]:
-        """返回 (可以入场, 原因, 事件时间列表)。event_file_required=True 时，以下任一情况都拒绝入场：
-        未配置或找不到事件文件、文件损坏或时间格式非法、超过 event_file_max_age_days 未更新、
-        所有来源失败或某个失败来源没有沿用到事件（count = 0）、事件覆盖区间已经不包含现在。
-        有来源失败但沿用了上一版事件时放行（日志告警）。回测（required=False）只用文件里的时间，不因文件问题拒绝。"""
-        if not self.fw.get("event_calendar_guard"):
-            return True, "官方日历守卫关闭（v2.25：宏观事件由新闻守卫处理）", []
-        now_ts = _utc(now) if now is not None else pd.Timestamp.now(tz="UTC")
-        times = [_utc(t) for t in self.fw["event_times_utc"]]
-        f, req = self.fw["event_file"], self.fw["event_file_required"]
-        if not f or not os.path.exists(f):
-            return (not req), ("未配置事件文件" if not f else "事件文件不存在"), times
-        info = self._load_calendar_file(f)
-        times = times + info["times"]
-        reason = info["error"] or ""
-        if not reason and time.time() - os.path.getmtime(f) > self.fw["event_file_max_age_days"] * 86400:
-            reason = "事件文件过期"
-        if not reason and info.get("ok") is not True:
-            srcs = info.get("sources") or {}
-            failed = [k for k, v in srcs.items() if not v.get("ok")]
-            if not srcs or len(failed) == len(srcs) or any(int(srcs[k].get("count") or 0) == 0 for k in failed):
-                reason = "事件来源失败：" + (",".join(failed) or "ok≠true")
-            elif FrameworkStrategy._events_warned != (f, os.path.getmtime(f)):
-                logger.warning("事件来源 %s 本轮失败，沿用上一版事件：%s", ",".join(failed), f)
-                FrameworkStrategy._events_warned = (f, os.path.getmtime(f))
-        hz, gen = info.get("horizon_days"), info.get("generated_at")
-        if not reason and hz and gen is not None and now_ts > gen + timedelta(days=float(hz) - 1):
-            reason = "事件覆盖区间不含现在"
-        if reason and req:
-            return False, reason, times
-        return True, reason, times
-
-    _events_warned: tuple = (None, None)
-
-    def _in_event_window(self, now: datetime, times: list | None = None) -> bool:
-        now_ts = _utc(now)
-        for t in (self._calendar(now)[2] if times is None else times):
-            if t - timedelta(minutes=self.fw["event_before_min"]) <= now_ts <= t + timedelta(minutes=self.fw["event_after_min"]):
-                return True
-        return False
-
-    def _event_calendar_stale(self, now: datetime | None = None) -> bool:
-        """兼容旧名：True = 日历不能用（会拒绝入场）。"""
-        return not self._calendar(now)[0]
-
     # ---------------------------------------------------------- 入场价、杠杆、仓位（只读 enter_tag 里的计划）
     def entry_settings(self) -> dict:
         """入场下单方式（v2.19，配置 fw_entry；不写 = taker）。"""
@@ -1363,12 +1286,6 @@ class FrameworkStrategy(IStrategy):
         if emode == "maker" and self._runmode() not in RESEARCH_RUNMODES and self._best_same_side(pair, side) is None:
             logger.warning("maker 模式拿不到订单簿，不改成直接成交：拒绝入场：%s", pair)     # v2.21（审计 Low）
             return False
-        cal_ok, cal_reason, times = self._calendar(current_time)
-        if not cal_ok:
-            logger.info("事件日历不可用，拒绝入场：%s（%s）", pair, cal_reason)
-            return False
-        if self._in_event_window(current_time, times):
-            return False
         ab = self._asset_block(pair, current_time)
         if ab:
             logger.info("资产类别检查：拒绝入场：%s（%s）", pair, ab)
@@ -1535,11 +1452,7 @@ class FrameworkStrategy(IStrategy):
         close = float(last["close"]) if last is not None and "close" in last else None
         opp_col = "enter_long" if short else "enter_short"
         opposite = bool(last is not None and opp_col in last and last[opp_col] == 1)
-        gate = None
-        cal_ok, cal_reason, times = self._calendar(now)
-        if self._in_event_window(now, times):
-            gate = "event_window"
-        gate = gate or self._asset_block(pair, now) or self._news_block(pair, now, short)
+        gate = self._asset_block(pair, now) or self._news_block(pair, now, short)
         why = E.cancel_reason(cfg, side, age, 0.0, close, self._order_stop(trade), opposite, gate, mode)
         if why:
             logger.info("%s 挂单撤单：%s（已挂 %.0f 分钟）", pair, why, age)

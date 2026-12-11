@@ -120,11 +120,10 @@ if newfile "$E/openclaw-gate.env"; then
   ( umask 077; printf '%s\n' "$GT" > "$E/openclaw/gate.token" )
   own "$OC_USER:$OC_USER" "$E/openclaw" "$E/openclaw/gate.token"; chmod 0400 "$E/openclaw/gate.token"
 fi
-if newfile "$E/events.env"; then install -m 0644 "$SRC/deploy/env/events.env.example" "$E/events.env"; fi
 if newfile "$E/heartbeat.env"; then install -m 0600 "$SRC/deploy/env/heartbeat.env.example" "$E/heartbeat.env"; fi
 if newfile "$E/vibe-trading.env"; then install -m 0640 "$SRC/deploy/env/vibe-trading.env.example" "$E/vibe-trading.env"; fi
 if newfile "$E/blockbeats.env"; then install -m 0640 "$SRC/deploy/env/blockbeats.env.example" "$E/blockbeats.env"; fi
-chmod 0600 "$E"/*.env 2>/dev/null || true; chmod 0644 "$E/events.env"
+chmod 0600 "$E"/*.env 2>/dev/null || true
 chmod 0640 "$E/vibe-trading.env" "$E/blockbeats.env"; own "root:$OC_USER" "$E/vibe-trading.env" "$E/blockbeats.env"   # Gateway（openclaw 用户）启动 MCP 时要读；s03-news 由 systemd 以 root 读入
 
 say "4/8 工作目录（复盘收件箱、研究副本）"
@@ -142,6 +141,11 @@ say "5/8 小工具、systemd 服务、sudoers"
 install -D -m 0755 "$SRC/deploy/bin/s03-gate"       "$R/usr/local/bin/s03-gate"
 for b in s03-hook s03-ft-export s03-heartbeat s03-vt-mcp s03-bb-mcp s03-install-blockbeats-mcp; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
 install -d "$R/etc/systemd/system" && install -m 0644 "$SRC"/deploy/systemd/* "$R/etc/systemd/system/"
+# v2.37：官方事件日历已删除，升级时停用并移除旧的 s03-events 服务（/etc/s03/events.env 与 /var/lib/s03-events/events.json 留给你自己删）
+if [[ -e "$R/etc/systemd/system/s03-events.timer" || -e "$R/etc/systemd/system/s03-events.service" ]]; then
+  fake || systemctl disable --now s03-events.timer s03-events.service 2>/dev/null || true
+  rm -f "$R/etc/systemd/system/s03-events.timer" "$R/etc/systemd/system/s03-events.service"
+fi
 install -d "$R/etc/sudoers.d"
 if fake; then
   install -m 0440 "$SRC/deploy/sudoers/s03-openclaw" "$R/etc/sudoers.d/s03-openclaw"
@@ -168,8 +172,7 @@ install -m 0640 "$SRC/deploy/openclaw/openclaw.s03.json5" "$SRC/deploy/openclaw/
 say "7/8 启用服务与定时器（不启动 freqtrade）"
 if ! fake; then
   systemctl enable s03-freqtrade.service s03-ft-monitor.service s03-ft-gate.service \
-    s03-events.timer s03-equity-events.timer s03-heartbeat.timer s03-wake-daily.timer s03-wake-weekly.timer
-  systemctl start s03-events.service || echo "（可选，v2.25 起不是必要条件）事件日历首次生成失败：要用官方日历守卫时，在 /etc/s03/events.env 填联系邮箱，再 systemctl start s03-events"
+    s03-equity-events.timer s03-heartbeat.timer s03-wake-daily.timer s03-wake-weekly.timer
   systemctl start s03-equity-events.service || echo "（可选）美股财报日历首次生成失败：s03ft status 会显示；只影响美股合约的财报窗口"
   if [[ $WITH_NEWS == 1 ]]; then
     systemctl enable s03-news.timer s03-news-data.timer
@@ -190,7 +193,7 @@ fi
 cat <<EOF
 
 部署文件已就位。还需要你本人完成（按顺序）：
-  1. 编辑 /etc/s03/ft-trader.env 填入 Binance API Key；/etc/s03/events.env 填联系邮箱；/etc/s03/heartbeat.env 填心跳地址。
+  1. 编辑 /etc/s03/ft-trader.env 填入 Binance API Key；/etc/s03/heartbeat.env 填心跳地址。
   2. 合并 /etc/s03/openclaw-templates/openclaw.s03.json5 到 OpenClaw 配置（hooks.token 用 /etc/s03/openclaw-hooks.env 里的值），
      导入 exec-approvals.s03.json，然后 openclaw doctor。
   3. 首次启动由你执行：systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade，再以 $OC_USER 用户运行 s03ft doctor。

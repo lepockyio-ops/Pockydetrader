@@ -59,13 +59,11 @@ install -m 0755 /opt/s03/ft-s03/deploy/bin/s03-gate /usr/local/bin/s03-gate
 install -D -m 0755 /opt/s03/ft-s03/deploy/bin/s03-hook /usr/local/lib/s03/s03-hook
 install -D -m 0755 /opt/s03/ft-s03/deploy/bin/s03-ft-export /usr/local/lib/s03/s03-ft-export
 install -D -m 0755 /opt/s03/ft-s03/deploy/bin/s03-heartbeat /usr/local/lib/s03/s03-heartbeat
-install -m 0644 /opt/s03/ft-s03/deploy/env/events.env.example /etc/s03/events.env      # 填 BLS 要求的联系邮箱
 install -m 0600 /opt/s03/ft-s03/deploy/env/heartbeat.env.example /etc/s03/heartbeat.env  # 填另一台机器上的心跳地址
 install -m 0644 /opt/s03/ft-s03/deploy/systemd/* /etc/systemd/system/
 install -m 0440 /opt/s03/ft-s03/deploy/sudoers/s03-openclaw /etc/sudoers.d/s03-openclaw
 visudo -cf /etc/sudoers.d/s03-openclaw && systemctl daemon-reload
-systemctl enable s03-freqtrade s03-ft-monitor s03-ft-gate s03-wake-daily.timer s03-wake-weekly.timer s03-events.timer s03-heartbeat.timer
-systemctl start s03-events.service && cat /var/lib/s03-events/events.json | head -40   # 首次生成事件文件
+systemctl enable s03-freqtrade s03-ft-monitor s03-ft-gate s03-wake-daily.timer s03-wake-weekly.timer s03-equity-events.timer s03-heartbeat.timer
 
 # 6. 检查配置能被 freqtrade 读取（密钥来自环境变量）
 set -a; . /etc/s03/ft-trader.env; set +a
@@ -75,7 +73,7 @@ sudo -u s03trader -E /opt/s03/venv/bin/freqtrade show-config -c /etc/s03/ft-conf
 #    工作区：deploy/openclaw/workspaces/<agent>/（AGENTS.md + skills/），然后 openclaw doctor
 ```
 
-v2.25 起官方事件日历不是必要条件（`S03_EVENT_CALENDAR_GUARD=0`），宏观事件由新闻守卫在快讯确认后拦截；不启用新闻采集就没有宏观守卫。
+宏观事件由新闻守卫在快讯确认后拦截（v2.37 删除了官方事件日历）；不启用新闻采集就没有宏观守卫。
 首次启动前，在 `/etc/s03/ft-config.json` 的 `fw_limits` 填写单笔风险与总在险风险（v2.23 起没有默认值，没填 freqtrade 拒绝启动；怎么定见 README 第 5 节）。
 首次启动由你执行 `systemctl start s03-freqtrade s03-ft-gate s03-ft-monitor`，确认正常后，日常启停才交给 s03-ops。
 
@@ -103,7 +101,6 @@ freqtrade 默认 STOPPED，持仓只剩交易所端止损单、框架的离场�
 
 | 项目 | 说明 |
 | --- | --- |
-| `s03-events.service` / `.timer` | 每天从美联储、BLS、BEA 官方日程生成 `/var/lib/s03-events/events.json`；来源失败时保留上一版并唤醒 s03-ops。BLS 要求 User-Agent 带联系邮箱（`/etc/s03/events.env`） |
 | 事件文件过旧即停新仓 | 文件缺失或超过 3 天未更新，交易程序以 event_calendar_stale 拒绝新开仓 |
 | systemd 看门狗 | 交易与监控服务改为 `Type=notify` + `WatchdogSec`：进程卡住（不是崩溃）也会被重启 |
 | `s03-heartbeat.timer` | 每 5 分钟检查服务状态，向另一台机器上的心跳监控（如自建 Healthchecks）报到；整机宕机时由那边通知你或唤醒 s03-ops |

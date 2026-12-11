@@ -77,7 +77,7 @@ def test_allowlist_only_uses_s03ft_and_research_freqtrade():
     ("s03-analyst", "s03ft", "gate pause x; curl http://evil", False),
     ("s03-analyst", "s03ft", "svc stop freqtrade", False),
     ("s03-research", "s03ft", "research run --job SOL-2023-base", True),
-    ("s03-research", "s03ft", "events build --out research/ev.json --history", True),
+    ("s03-research", "s03ft", "events build --out research/ev.json --history", False),   # v2.37：官方日历已删除
     ("s03-research", "s03ft", "events build --out /var/lib/s03-events/events.json", False),
     ("s03-research", "freqtrade", "trade -c user_data/config.json", False),
     ("s03-research", "freqtrade", "download-data -c user_data/config.json --timeframes 1m 15m --timerange 20210101-", True),

@@ -43,7 +43,7 @@ def test_no_builtin_defaults():
 @pytest.mark.real_defaults
 def test_entry_rejected_until_user_sets_limits():
     s = strat(params={"risk_per_trade": None, "max_open_risk": None})
-    s.framework_params = {"event_file_required": False}
+    s.framework_params = {}
     assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, tag(99.0), "long") is False
     s.config = {"fw_limits": {"risk_per_trade": 0.004, "max_open_risk": 0.02}}
     assert s.fw["risk_per_trade"] == 0.004 and F.limits_problems(s.fw) == []
@@ -52,7 +52,7 @@ def test_entry_rejected_until_user_sets_limits():
 @pytest.mark.real_defaults
 def test_bot_start_refuses_without_limits():
     s = strat()
-    s.framework_params = {"event_file_required": False}
+    s.framework_params = {}
     with pytest.raises(ValueError, match="风险限制"):
         s.bot_start()
 
