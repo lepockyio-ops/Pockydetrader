@@ -1,4 +1,4 @@
-"""Odaily（星球日报）公开快讯接口：第二个新闻来源。只依赖标准库，不需要 API Key。
+"""Odaily（星球日报）公开快讯接口：周期采集的新闻来源（v2.41 起是唯一的周期来源）。只依赖标准库，不需要 API Key。
 
 接口文档：https://github.com/ODAILY/REST-API（Base URL https://api.odaily.news，全部 GET、HTTPS、无认证）。
 2026-10-29 实测（已核验事实）：
@@ -6,7 +6,7 @@
 - publishTimestamp 是毫秒 UTC，publishDate 是北京时间字符串（用前者）；
 - 文档写的 isImportant=true 过滤参数实际不生效（返回总数与不过滤相同），但每条快讯自带 isImportant 字段；
 - 有单独的“交易所公告”分类（exchange-announcement）；没有限频响应头，限频与使用条款未知 → 回填时默认每秒 1 次。
-与 BlockBeats 同一周快讯对比：事件层面高度重合，发布时间中位差约 30 秒（Odaily 略早），见 docs/RESEARCH_LAB.md。
+（v2.41 前）与 BlockBeats 同一周快讯对比：事件层面高度重合，发布时间中位差约 30 秒（Odaily 略早），见 docs/RESEARCH_LAB.md。
 """
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
-from fwresearch.blockbeats import BlockBeatsError, strip_html
+from fwresearch.news_rules import NewsSourceError, strip_html
 
 BASE_URL = "https://api.odaily.news"
 
 
-class OdailyError(BlockBeatsError):
+class OdailyError(NewsSourceError):
     pass
 
 
@@ -71,7 +71,7 @@ class Odaily:
         out = []
         for i in items:
             out.append(normalize(i, category, now))
-            if i.get("isImportant"):                      # 与 BlockBeats 的“重要”分类对齐，每个（id, 分类）一行
+            if i.get("isImportant"):                      # 与 news_rules 的“重要”分类对齐，每个（id, 分类）一行
                 out.append(normalize(i, "important", now))
         return out
 

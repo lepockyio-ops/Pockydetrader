@@ -81,7 +81,7 @@ FW_DEFAULTS = {
     # 例：持有 3 笔 β≈1 的多单后，第 4 笔 β≈1 的多单会让净敞口 ≈ 4 > 3，被拒绝；反方向的单（对冲）不受限。示例值；null 关闭。
     "max_net_exposure_r": 3.0,
     # 新闻事件（v2.22 起既是信号数据，也是按方向的守卫，见 fw_news.py）：
-    #   news_file：BlockBeats / Odaily 每 5 分钟写的 news_blocks.json（s03-news 定时器）；
+    #   news_file：Odaily 每 5 分钟写的 news_blocks.json（s03-news 定时器）；
     #   news_events_file：EQN 事件触发进程实时写的 news_events.json（s03-news-eqn 服务）；
     #   news_history_file：回测用的事件历史（fwresearch news history 生成；没有就不在回测里用新闻）。
     # 守卫按方向：利空只拦做多、利好只拦做空，交易所级事件（任何交易所，v2.32）只拦做多。文件超过 news_max_age_min 未更新 = 忽略（不卡住交易）并告警。

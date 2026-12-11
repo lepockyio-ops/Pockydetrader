@@ -30,7 +30,7 @@
 ## 研究前端（v2.2：找想法 → 筛因子 → 回测 → 统计检验）
 
 `fwresearch/`（两个模板共用）提供想法登记簿、内置因子库（55 个）与因子检验（5 个币时默认跨币种比较）、逐笔 R 的统计检验（Bootstrap、符号翻转、滚动分段、
-Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 白名单代理，只给研究 agent 用，交易类工具一律拒绝。
+Deflated Sharpe、PBO）。（v2.41 删除 Vibe-Trading 接入，移植的统计检验保留。）
 入口：`s03ft lab …`；详见 `docs/RESEARCH_LAB.md`。
 
 ## 注意
@@ -68,7 +68,7 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   只能有一个类别打开它。被排除的 TradFi 合约不属于任何类别，入场检查照旧拒绝（fail-closed）。
 - **宏观事件守卫并入新闻（v2.25）**：`fwresearch/news_events.macro_events_for_item` 逐句识别美国宏观数据 / 美联储关键词，
   预告（`SCHEDULE` + 时间表达，北京时间或 ET / UTC）生成 `scheduled_utc`，确认（`RELEASED`）按快讯时间；事件 `target = "*:<类别>"`、
-  `category = "macro"`、`bias = "neutral"`。BlockBeats / Odaily 写进 `news_blocks.json`（`build_blocks`），EQN 写进 `news_events.json`。
+  `category = "macro"`、`bias = "neutral"`。Odaily 写进 `news_blocks.json`（`build_blocks`），EQN 写进 `news_events.json`。
   `fw_news.guard` 先查 `in_macro_window`（收到之前不算知道），命中拦全部方向。（官方事件日历守卫 v2.37 已删除。）
 - **按审查修复（v2.31）**：
   - `fw_assets.entry_block`：休市可开仓时，`next_open − now` 小于 `entry_after_open_min` → “开盘前缓冲”；
@@ -117,7 +117,7 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   框架按风险定仓、不使用它。测试用 `tests/conftest.py` 注入 v2.22 以前的示例值（`TEST_LIMITS`），`@pytest.mark.real_defaults` 测真实状态。
 - **新闻辅助交易（v2.22，`fw_news.py`；采集在 `fwresearch/news_events.py`、`fwresearch/eqn.py`）**：
   - 事件：`target`（币或 `@交易所`）、`category`、`bias`（bearish / bullish）、`attribution`（rule / tag）、`received_utc`、
-    `published_utc`、`until_utc`。来源文件：`news_events_file`（EQN，实时）、`news_file`（BlockBeats / Odaily，按类别换算），
+    `published_utc`、`until_utc`。来源文件：`news_events_file`（EQN，实时）、`news_file`（Odaily，按类别换算），
     回测用 `news_history_file`。同一（目标, 类别）30 分钟内合并。
   - `uses_news = True` 的策略：`advise_entry` 先加 `fw_news.COLUMNS` 再调用 `populate_entry_trend`。实盘只有最后一行可能带事件
     （事件收到后 `signal_max_age_s` 秒内，且发布时间不早于 `max_publish_age_s`）；回测放在“收盘时间 ≥ 收到时间 + `backtest_latency_s`”
@@ -150,8 +150,8 @@ Deflated Sharpe、PBO）。找想法可选接入 Vibe-Trading，经 `mcp-guard` 
   的 `_api` 与 `_api_async`（freqtrade 实际使用的 ccxt 对象），检查 `urls["api"]` 里每个主机都在 `TESTNET_HOSTS` 白名单里；Hyperliquid 还要求
   `options["sandboxMode"]` 为 true（ccxt 按它决定签名用测试网还是主网的链标识）；`_exchange_ws` 必须为空（WebSocket 关闭）。不满足：启动报错、入场拒绝。
   拿不到交易所对象也按不满足处理。回测 / hyperopt 不下单，不检查。
-  v2.17 起规则按交易所（`fw_venue.RULES`）：独立域名的交易所（Binance、Bybit、Gate、Hyperliquid）查主机白名单；同域名的 OKX、Bitget 查主机是正式域名
-  **且**带切换开关（OKX：`headers["x-simulated-trading"] == "1"` 与 `sandboxMode`；Bitget：`sandboxMode`，ccxt 签名时据此加 `PAPTRADING: 1`）。
+  v2.17 起规则按交易所（`fw_venue.RULES`）：独立域名的交易所（Binance、Hyperliquid）查主机白名单；同域名的 OKX 查主机是正式域名
+  **且**带切换开关（`headers["x-simulated-trading"] == "1"` 与 `sandboxMode`）。v2.41 删除 Bybit、Bitget、Gate 的规则。
   WebSocket 地址（ws:// / wss://）不在检查范围内，因为 WebSocket 必须关闭。
 - **框架止损保护（v2.10）**：freqtrade 的 StoplossGuard 只统计 `stop_loss`、`stoploss_on_exchange`、`trailing_stop_loss`、`liquidation`，
   框架以 `custom_exit` 发出的 `fw_stop_crossed`、`fw_invalid_stop:*` 不计数。框架在入场检查里按同样的参数（`stop_guard_trades` 6 次、

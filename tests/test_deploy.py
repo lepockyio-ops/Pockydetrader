@@ -108,6 +108,7 @@ def test_openclaw_agents_config():
             md = (ws / "skills" / sk / "SKILL.md").read_text("utf-8")
             assert _re.search(rf"^name: {sk}$", md, _re.M), sk
     assert cfg["agents"]["defaults"]["skills"] == []
+    assert "mcp" not in cfg                                     # v2.41：不再配置 Vibe-Trading / BlockBeats 的 MCP 服务器
     for name in ("s03-ops", "s03-analyst"):
         assert "read" in ents[name]["tools"]["deny"]
 

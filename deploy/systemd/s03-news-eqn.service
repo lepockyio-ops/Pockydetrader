@@ -2,7 +2,7 @@
 Description=S03 方程式新闻（EQN）事件触发扫描：WebSocket 推送 + REST 每 5 秒兜底，收到即分类写 news_events.json（v2.22）
 After=network-online.target
 Wants=network-online.target
-# 和 s03-news.timer（BlockBeats / Odaily 每 5 分钟）并行。文件每 30 秒心跳一次；监控对 2 分钟没更新告警（news_guard_stale，SYSTEM:eqn）。
+# 和 s03-news.timer（Odaily 每 5 分钟）并行。文件每 30 秒心跳一次；监控对 2 分钟没更新告警（news_guard_stale，SYSTEM:eqn）。
 # EQN 公开接口不需要密钥。用 freqtrade 的虚拟环境（WebSocket 依赖 websockets 已随 freqtrade 安装）。
 
 [Service]

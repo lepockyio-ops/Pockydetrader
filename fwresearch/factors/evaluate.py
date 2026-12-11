@@ -105,7 +105,7 @@ def evaluate(panel: zoo.Panel, factors: list[zoo.Factor] | None = None, horizon:
              freq: str = "MS", min_assets: int = 5, extra: dict[str, pd.DataFrame] | None = None,
              min_ic_obs: int | None = None) -> dict[str, Any]:
     """对 panel 跑一组因子。mode: auto（标的 ≥ min_assets 用截面，否则时间序列）/ cross_section / time_series。
-    extra：外部算好的因子宽表（例如 Vibe-Trading 全量因子库的输出），id → DataFrame。"""
+    extra：外部算好的因子宽表（例如新闻因子），id → DataFrame。"""
     close = panel["close"]
     n_assets = close.shape[1]
     use = mode if mode != "auto" else ("cross_section" if n_assets >= min_assets else "time_series")

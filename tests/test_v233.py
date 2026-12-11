@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "user_data" / "strategies"))
 sys.path.insert(0, str(ROOT))
 
 import fw_news as N  # noqa: E402
-from fwresearch import blockbeats as bb  # noqa: E402
+from fwresearch import news_rules as nr  # noqa: E402
 from fwresearch import news_events as ne  # noqa: E402
 
 T0 = datetime(2026, 10, 29, 0, 0, tzinfo=timezone.utc)
@@ -36,8 +36,8 @@ def _stream(hours: int = 5 * 7 * 24, every_h: int = 6) -> list[dict]:
 
 
 def test_constants_match_framework():
-    assert N.VENUE_CLUSTER_H == bb.VENUE_CLUSTER_H == 12            # 用户设定
-    assert N.VENUE_CLUSTER_CHAIN is bb.VENUE_CLUSTER_CHAIN is True  # 用户选择：连续报道都算同一件事
+    assert N.VENUE_CLUSTER_H == nr.VENUE_CLUSTER_H == 12            # 用户设定
+    assert N.VENUE_CLUSTER_CHAIN is nr.VENUE_CLUSTER_CHAIN is True  # 用户选择：连续报道都算同一件事
 
 
 @pytest.mark.parametrize("text", [
@@ -49,13 +49,13 @@ def test_constants_match_framework():
     "币安 8 月流入资金 157 亿美元，被指控违规。",
 ])
 def test_followup_and_positive_reports_mint_no_venue_event(text):
-    assert not [h for h in bb.classify(text) if h.target.startswith("@")]
+    assert not [h for h in nr.classify(text) if h.target.startswith("@")]
 
 
 def test_first_report_still_blocks():
-    cats = {(h.target, h.category) for h in bb.classify(FIRST)}
+    cats = {(h.target, h.category) for h in nr.classify(FIRST)}
     assert ("@binance", "security") in cats and ("@binance", "withdrawal_halt") in cats
-    assert ("@binance", "security") in {(h.target, h.category) for h in bb.classify(REPEAT)}
+    assert ("@binance", "security") in {(h.target, h.category) for h in nr.classify(REPEAT)}
 
 
 @pytest.mark.parametrize("text,hit", [
@@ -67,21 +67,21 @@ def test_first_report_still_blocks():
     ("有用户指控币安客服回复慢。", False),                 # 没有执法主体的“指控”不算
 ])
 def test_enforcement_is_tightened(text, hit):
-    assert (("@binance", "enforcement") in {(h.target, h.category) for h in bb.classify(text)}) is hit
+    assert (("@binance", "enforcement") in {(h.target, h.category) for h in nr.classify(text)}) is hit
 
 
 def test_venue_events_do_not_renew():
     hs = [(T0 + timedelta(hours=h), T0 + timedelta(hours=h + 24), h) for h in (0, 2, 5, 11)]
-    ev = bb.venue_events(hs)
+    ev = nr.venue_events(hs)
     assert len(ev) == 1 and ev[0][1] == T0 + timedelta(hours=12) and ev[0][3] == 4
 
 
 def test_build_blocks_follow_ups_do_not_extend():
     items = [_item(0, T0, FIRST), _item(1, T0 + timedelta(hours=3)), _item(2, T0 + timedelta(hours=9))]
-    b = {(x["target"], x["category"]): x for x in bb.build_blocks(items, T0 + timedelta(hours=10))}
+    b = {(x["target"], x["category"]): x for x in nr.build_blocks(items, T0 + timedelta(hours=10))}
     assert b[("@binance", "security")]["until_utc"] == (T0 + timedelta(hours=12)).isoformat()
     assert b[("@binance", "security")]["reports"] == 3
-    assert not [x for x in bb.build_blocks(items, T0 + timedelta(hours=12, minutes=1)) if x["target"] == "@binance"]
+    assert not [x for x in nr.build_blocks(items, T0 + timedelta(hours=12, minutes=1)) if x["target"] == "@binance"]
 
 
 def _blocked_hours(events: list[dict]) -> float:
@@ -101,7 +101,7 @@ def _blocked_hours(events: list[dict]) -> float:
 def test_fixed_mode_caps_each_event_at_12h(monkeypatch):
     """备选口径（VENUE_CLUSTER_CHAIN = False）：首条起 12 小时一件，满 12 小时后的报道开新窗口。"""
     monkeypatch.setattr(N, "VENUE_CLUSTER_CHAIN", False)
-    monkeypatch.setattr(bb, "VENUE_CLUSTER_CHAIN", False)
+    monkeypatch.setattr(nr, "VENUE_CLUSTER_CHAIN", False)
     hist = ne.history(_stream(every_h=6))
     sec = [e for e in hist["events"] if e["target"] == "@binance" and e["category"] == "security"]
     assert all(N._t(e["until_utc"]) - N._t(e["received_utc"]) <= timedelta(hours=12) for e in sec)
@@ -129,9 +129,9 @@ def test_chain_mode_blocks_a_continuous_stream_once():
     assert len([e for e in N.merge(hist["events"]) if e["target"] == "@binance" and e["category"] == "security"]) == 1
     # 静默满 12 小时后的报道是新的一件
     items = _stream(hours=24, every_h=6) + [_item(99, T0 + timedelta(hours=18 + 13))]
-    assert len(bb.venue_events([(T0 + timedelta(hours=h), T0 + timedelta(hours=h + 24), None)
+    assert len(nr.venue_events([(T0 + timedelta(hours=h), T0 + timedelta(hours=h + 24), None)
                                 for h in (0, 6, 12, 18, 31)])) == 2
-    assert bb.replay(items, T0, T0 + timedelta(days=3))["venue_events"]["@binance:security"] == 2
+    assert nr.replay(items, T0, T0 + timedelta(days=3))["venue_events"]["@binance:security"] == 2
 
 
 def test_old_history_five_weeks_block_once():

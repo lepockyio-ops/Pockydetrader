@@ -1,12 +1,17 @@
-# 研究前端：找想法、筛因子、统计检验（v2.12）
+# 研究前端：找想法、筛因子、统计检验（v2.41）
 
 本框架的研究前端由 `fwresearch/` 提供，hyper-trader 与 Pockydetrader 两个模板共用同一份代码。
-它借用了 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（MIT）的三项强项，但**交易逻辑、回测口径和上线门槛仍然由本框架负责**：
+统计检验部分移植自 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（MIT）；**交易逻辑、回测口径和上线门槛由本框架负责**。
+
+> v2.41（用户决定 2026-12-11）：删除 Vibe-Trading 接入（因子库桥接、`vt-check`、MCP 白名单代理 `mcp-guard`）和 BlockBeats 接口 / MCP / 数据快照；
+> 移植的统计检验保留；`fwresearch/blockbeats.py` 改名 `news_rules.py`，新闻守卫规则不变，周期采集只用 Odaily。
+> 下文标了版本号的 Vibe-Trading / BlockBeats 段落是当时的记录，保留作背景，其中的命令已不能用。
+
 
 | 环节 | 用什么 | 由谁执行 |
 |---|---|---|
-| 找想法 | Vibe-Trading 本体（大模型研究、多智能体讨论、读网页 / 文档、行情与宏观数据），经 `mcp-guard` 白名单代理接给 OpenClaw 研究 agent | `s03-research` agent、你 |
-| 筛因子 | 默认用跨币种比较（截面 IC，5 个币：BTC、ETH、SOL、BNB、HYPE）；内置因子库 55 个，可选调用 Vibe-Trading 的 478 个 | 程序 |
+| 找想法 | 你给的主题、放进研究副本的文档、筛因子报告、新闻存档汇总 | `s03-research` agent、你 |
+| 筛因子 | 默认用跨币种比较（截面 IC，5 个币：BTC、ETH、SOL、BNB、HYPE）；内置因子库 55 个 | 程序 |
 | 回测 | 本框架：freqtrade 回测（FrameworkStrategy，止损按 K 线内触发） | 程序 |
 | 统计检验 | 从 Vibe-Trading 移植的检验 + 本框架补充的逐笔 R 检验 | 程序 |
 | 批准 | 想法登记簿里的 `approved`，以及把策略写进手册第 4–5 节 | 只能是你 |
@@ -24,7 +29,7 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
      --hypothesis "资金费 21 期均值处于过去 120 期最高的 5% 时，之后 3 天收益为负" \
      --mechanism "多头拥挤、杠杆被动平仓" \
      --falsification "样本外 3 日收益不为负，或因子检验 FDR 不显著" \
-     --source vibe-trading --ref <Vibe-Trading 研究目标 id> --factors crypto_funding_mean21
+     --source human --ref <文档名或链接> --factors crypto_funding_mean21
    ```
 2. **筛因子**：
    ```bash
@@ -85,10 +90,10 @@ proposed ──▶ screening ──▶ backtesting ──▶ validated ──▶
   起因：OKX 只能下载约 3 个月的资金费率，资金费因子只有 6 个截面观测，却得到 t=4.4、FDR 显著。
 - 每个内置因子都有防前视测试；截面与时间序列两种口径在随机游走上都有 null 测试。
 - **真实数据试跑（2026-10-28，OKX 永续日线，5 个币，截面口径，613 个日期 2025-02-21 → 2026-10-27）**：
-  内置 55 个 + Vibe-Trading 408 个 = 463 个因子；0 个通过 FDR；15 个名义上 reversed（多重检验后不显著），14 个样本不足。
+  内置 55 个 + Vibe-Trading 408 个 = 463 个因子（Vibe-Trading 因子库 v2.41 已删除）；0 个通过 FDR；15 个名义上 reversed（多重检验后不显著），14 个样本不足。
   这个结果符合预期：不到两年的数据、5 个高度相关的币，不足以支持任何因子结论。
 
-## 接入 Vibe-Trading（可选）
+## 接入 Vibe-Trading（v2.2–v2.40，已在 v2.41 删除）
 
 ```bash
 sudo bash deploy/install.sh --with-vibe-trading   # 建 /opt/s03/vt-venv，安装 vibe-trading-ai==0.1.18 与 s03-vt-mcp
@@ -109,7 +114,7 @@ sudo editor /etc/s03/vibe-trading.env             # 只填大模型配置（不�
 - 装好后运行 `s03ft lab vt-check` 自检。
 - 不装 Vibe-Trading 也能用：筛因子（内置因子库）、统计检验、想法登记簿都不依赖它。
 
-## 安装验证记录（2026-10-28，v2.2）
+## 安装验证记录（2026-10-28，v2.2；v2.41 已删除）
 
 在一台干净的 Linux 机器上，按本文件的方法安装 Vibe-Trading 和 OpenClaw，逐项验证。**加粗**的是因此修改了配置或代码的地方。
 
@@ -147,7 +152,7 @@ s03ft lab vt-check --vt-bin /opt/s03/vt-venv/bin
 
 它依次检查版本、因子库桥接、MCP 握手、白名单、拒绝交易工具、密钥过滤，全部通过时 `ok: true`。
 
-## BlockBeats（律动）新闻：接入判断与接法（v2.3，2026-10-29）
+## BlockBeats（律动）新闻：接入判断与接法（v2.3，2026-10-29；v2.41 已删除）
 
 > v2.4 更正：BlockBeats 历史可以回填到 2020-01，事件规则已重写，并加入 Odaily 作为第二来源，见下一节“新闻来源：BlockBeats 与 Odaily”。
 
@@ -203,7 +208,7 @@ s03ft lab vt-check --vt-bin /opt/s03/vt-venv/bin
 | 代理环境 | Node 自带的 fetch 默认不走 `HTTPS_PROXY`，要设置 `NODE_USE_ENV_PROXY=1`（mcp-guard 已放行这个变量） |
 | 真实 Key（v2.4 补测） | `news check` ok；10 个数据接口全部可用；时间为北京时间字符串；未见限频响应头 |
 
-## 新闻来源：BlockBeats 与 Odaily，同时接入（v2.4，2026-10-29）
+## 新闻来源：BlockBeats 与 Odaily，同时接入（v2.4，2026-10-29；v2.41 起只用 Odaily）
 
 用真实 BlockBeats Key 和 Odaily 公开接口实测后的结论：**两家同时接入，但各有分工**；接入前先修好了事件规则（v2.3 的规则误报严重，见下）。
 
@@ -259,14 +264,15 @@ v2.4 规则（`fwresearch/blockbeats.py` 的 `classify`，v2.5 已改为只看�
 
 **结论（模型推断）：** 只看正文召回更好（同一事件两家都能识别，冗余更有意义），代价是误报约翻倍。在没调过规则的 7 个月里，两种规则的命中**大多数都是误报**（第三方协议被盗、诉讼评论、行业报告等），真实相关事件只有少数几条（例如 2026-10-09 美国司法部审查币安合规、HYPE 大额解除质押）。因为封禁总时长占比不到 4%，代价有限；但上线前仍应在更长的历史上回放，再决定要不要继续收紧，或改成“标题和正文同时命中才封”。
 
-### 分工
+### 分工（v2.41 起）
 
 | 用途 | 来源 | 原因 |
 |---|---|---|
-| 实盘事件守卫 | 两家合并，两家都是必需来源（任一家命中就封；同一事件不叠加时长；一家失败时状态 degraded） | 一家故障时另一家顶上；互补召回 |
-| 新闻因子 / 事件研究 | **只用一家**，建议 Odaily（`news daily --source odaily`） | 历史最长、早期更全；两家合并会重复计数 |
-| 市场数据因子 | BlockBeats（`news data` 每日快照） | 只有它有 ETF 资金流、稳定币、持仓量等 |
-| 研究 agent 读新闻 | BlockBeats MCP（经 mcp-guard，18 个只读工具） | Odaily 不需要 MCP，研究 agent 用框架命令即可 |
+| 周期事件守卫（`news_blocks.json`） | Odaily（`S03_NEWS_SOURCES=odaily`，也可写 `odaily,eqn` 让 EQN 作备份；多个来源时一家失败状态为 degraded） | BlockBeats 已删除 |
+| 实时事件（`news_events.json`） | EQN（`s03-news-eqn`） | 推送 + 5 秒兜底 |
+| 新闻因子 / 事件研究 | **只用一家**，建议 Odaily（`news daily --source odaily`） | 历史最长、早期更全；多家合并会重复计数 |
+
+v2.41 以前的分工里还有 BlockBeats 的市场数据快照（`news data`，ETF 资金流、稳定币、持仓量）和研究 agent 用的 BlockBeats MCP，都已删除。
 
 **回填数据的偏差**（写进任何结论里）：回填的是现在还在网站上的快讯，删掉的不会出现，正文可能被改过，“重要”标记可能是事后补的；回填行的“收到时间”用的是发布时间。BlockBeats 里 `bottom_top_indicator` 自带“小于 20 潜在买入、大于 80 潜在卖出”的说明，是来源方观点，未经检验，不进策略。
 
@@ -274,8 +280,8 @@ v2.4 规则（`fwresearch/blockbeats.py` 的 `classify`，v2.5 已改为只看�
 
 | 命令 | 作用 |
 |---|---|
-| `python -m fwresearch news check` | 两个来源的连通性自检（都应 ok: true） |
-| `python -m fwresearch news collect` | 一轮采集（定时器每 5 分钟跑一次）；`--sources odaily,blockbeats` 可指定来源 |
+| `python -m fwresearch news check` | 来源的连通性自检（应 ok: true） |
+| `python -m fwresearch news collect` | 一轮采集（定时器每 5 分钟跑一次）；`--sources odaily,eqn` 可指定来源（v2.41 起不接受 blockbeats） |
 | `python -m fwresearch news backfill --sources odaily --since 2020-01-01` | 回填历史到 `research/news/news/backfill-odaily.jsonl`；默认每页间隔 1 秒，可中断续跑 |
 | `python -m fwresearch news replay --source odaily --since 2024-01-01 --verbose` | 用当前规则回放：每个币 / 交易所被封的时间占比和命中标题 |
 | `python -m fwresearch news daily --source odaily` | 按币每日新闻计数，给 `factors --news-csv` |
@@ -403,11 +409,10 @@ hyper-trader 有 `cost2x`（手续费 × 2、滑点 × 3，止损单也按此滑
 
 | 命令 | 作用 |
 |---|---|
-| `s03ft lab factors [--zoo builtin|vt|all] [--mode auto|cross_section|time_series] [--horizon N]` | 筛因子（5 个币时默认跨币种比较），输出 `research/lab/factors-*.json|md` |
+| `s03ft lab factors [--mode auto|cross_section|time_series] [--horizon N]` | 筛因子（5 个币时默认跨币种比较），输出 `research/lab/factors-*.json|md` |
 | `s03ft lab stats --trades <csv> --holdout-start <日期>` | 对一份逐笔交易做统计检验（不指定样本外段 → 证据不足） |
 | `s03ft lab matrix --holdout-start <日期> [--stress auto]` | 研究矩阵的多方案检验（含 PBO、压力方案的总判定） |
 | `s03ft lab idea add|list|show|move|attach|trials` | 想法登记簿（`research/ideas.jsonl`，只追加，建议提交到仓库） |
-| `s03ft lab vt-check [--vt-bin DIR]` | Vibe-Trading 安装自检 |
-| `s03ft lab news check|blocks|daily|backfill|replay` | 新闻（Odaily + BlockBeats）：自检、当前守卫、每日汇总；另有 `collect`、`backfill`、`replay`（见上一节） |
+| `s03ft lab news check|blocks|daily|backfill|replay` | 新闻（Odaily，可加 EQN）：自检、当前守卫、每日汇总；另有 `collect`、`backfill`、`replay`（见上一节） |
 
 来源与许可见 `fwresearch/NOTICE.md`。

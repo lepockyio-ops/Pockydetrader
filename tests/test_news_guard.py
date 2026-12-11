@@ -1,4 +1,4 @@
-"""FrameworkStrategy 的 BlockBeats 新闻事件守卫：按交易对封禁、只收紧、过期忽略、回测不应用；与 fwresearch 同口径。"""
+"""FrameworkStrategy 的新闻事件守卫（news_blocks.json）：按交易对封禁、只收紧、过期忽略、回测不应用；与 fwresearch 同口径。"""
 from __future__ import annotations
 
 import os
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "user_data" / "strategies"))
 sys.path.insert(0, str(ROOT))
 
-from fwresearch import blockbeats as bb  # noqa: E402
+from fwresearch import news_rules as nr  # noqa: E402
 from framework_base import FrameworkStrategy  # noqa: E402
 from MyStrategy import MyStrategy  # noqa: E402
 
@@ -24,7 +24,7 @@ def _blk(target, cat="security", hours=24):
 
 def _strat(tmp_path, blocks, generated=NOW, runmode="dry_run"):
     f = tmp_path / f"nb-{runmode}-{generated.timestamp()}-{len(blocks)}.json"
-    bb.write_guard(f, blocks, generated, ok=True)
+    nr.write_guard(f, blocks, generated, ok=True)
     s = MyStrategy.__new__(MyStrategy)
     s.framework_params = {"news_file": str(f)}
 
@@ -67,9 +67,9 @@ def test_same_semantics_as_fwresearch(tmp_path):
     s, f = _strat(tmp_path, blocks)
     for minutes in (5, 61, 400):
         t = NOW + timedelta(minutes=minutes)
-        live, _ = bb.load_blocks(f, t, max_age_min=10_000)
+        live, _ = nr.load_blocks(f, t, max_age_min=10_000)
         for coin in ("SOL", "ETH", "BTC"):
-            ref = bb.blocked(coin, "binance", live)
+            ref = nr.blocked(coin, "binance", live)
             s.framework_params = {**s.framework_params, "news_max_age_min": 10_000}
             got = s._news_block(f"{coin}/USDT:USDT", t)
             assert (got is None) == (ref is None), (coin, minutes)

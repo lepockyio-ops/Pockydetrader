@@ -9,8 +9,7 @@
   s03ft gate status | gate pause <原因>       白名单代理：查看状态 / 暂停新开仓
   s03ft research plan|run|verify|aggregate|portfolio|portfolio-verify|verdict|g0 [参数…]   研究矩阵与组合回测（freqtrade）
   s03ft lab factors|stats|matrix|idea [参数…]  研究前端：筛因子、统计检验、想法登记簿（docs/RESEARCH_LAB.md）
-  s03ft lab vt-check [--vt-bin DIR]           Vibe-Trading 安装自检（默认 /opt/s03/vt-venv/bin）
-  s03ft lab news check|blocks|daily|backfill|replay …  新闻（Odaily + BlockBeats）：自检、当前守卫、每日汇总、历史回填、守卫回放
+  s03ft lab news check|blocks|daily|backfill|replay …  新闻（Odaily，可加 EQN）：自检、当前守卫、每日汇总、历史回填、守卫回放
   s03ft metrics [--json]                      读取程序算好的复盘指标
   s03ft test                                  运行测试
 
@@ -116,7 +115,7 @@ NEWS_FILE = Path(os.environ.get("S03_NEWS_FILE", "/var/lib/s03-news/news_blocks.
 
 def news_info(path: Path = NEWS_FILE) -> dict:
     """新闻事件守卫的状态：disabled（未启用）/ ok / degraded（一个来源失败，封禁照常）/ stale（过期，交易程序已忽略）/ error。"""
-    from fwresearch.blockbeats import load_blocks
+    from fwresearch.news_rules import load_blocks
 
     blocks, status = load_blocks(str(path))
     try:
@@ -520,7 +519,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_research)
     p = sub.add_parser("lab")
-    p.add_argument("sub", choices=["factors", "stats", "matrix", "idea", "vt-check", "news"])
+    p.add_argument("sub", choices=["factors", "stats", "matrix", "idea", "news"])
     p.add_argument("args", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_lab)
     p = sub.add_parser("metrics")

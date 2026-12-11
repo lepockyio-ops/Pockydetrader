@@ -6,7 +6,7 @@
       └─────────────┴──────────────┴───────────────┴──▶ rejected（任何阶段都可以，必须写原因）
 
 每个想法必须写清：假设（会发生什么）、机制（为什么会发生）、证伪条件（什么结果说明它是错的）。
-来源可以是 Vibe-Trading 的研究目标（通过 mcp-guard 调用）、OpenClaw 研究 agent，或你本人。
+来源可以是 OpenClaw 研究 agent 或你本人（v2.41 删除 Vibe-Trading；以前登记的 vibe-trading 来源照常读取）。
 存储：一个追加写入的 JSONL 文件（默认 research/ideas.jsonl），每次变更一行，当前状态由全部记录折叠得到，
 历史不可改写，便于复盘“试过多少个想法、哪些被否掉了”。
 """
@@ -26,8 +26,8 @@ STATUSES = ("proposed", "screening", "backtesting", "validated", "approved", "re
 NEXT = {"proposed": {"screening", "rejected"}, "screening": {"backtesting", "rejected"},
         "backtesting": {"validated", "rejected", "backtesting"}, "validated": {"approved", "rejected"},
         "approved": {"rejected"}, "rejected": set()}
-SOURCES = ("vibe-trading", "agent", "human")
-EVIDENCE_KINDS = ("factors", "backtest", "stats", "note", "vibe-trading")
+SOURCES = ("agent", "human")                                   # 新登记只收这两种；旧记录不校验来源
+EVIDENCE_KINDS = ("factors", "backtest", "stats", "note")
 
 
 @dataclass

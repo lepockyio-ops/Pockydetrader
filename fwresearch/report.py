@@ -44,8 +44,6 @@ def factors_md(res: dict[str, Any], top: int = 20) -> str:
         "- 截面口径每个时刻只有 5 个币排序，单期 IC 噪声很大；只有一两年数据时结论很容易不稳定。",
         "- 截面 IC 只说明“相对强弱”，所有币同涨同跌的部分被抵消；择时型策略请加 --mode time_series 再看一次。",
     ]
-    if res.get("vt_note"):
-        lines += ["", f"Vibe-Trading 因子：{res['vt_note']}。"]
     if res.get("skipped"):
         lines += ["", f"跳过 {len(res['skipped'])} 个因子（缺数据列或计算出错），详见 JSON。"]
     return "\n".join(lines) + "\n"

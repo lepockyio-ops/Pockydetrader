@@ -2,7 +2,7 @@
 
 事件来源（都可选，都是“只读文件”）：
   - news_events.json：EQN 事件触发进程实时写（S03_NEWS_EVENTS_FILE，fwresearch/eqn.py）；
-  - news_blocks.json：BlockBeats / Odaily 每 5 分钟写（S03_NEWS_FILE，v2.4 起的守卫文件），按类别换算成同样的事件；
+  - news_blocks.json：Odaily 每 5 分钟写（S03_NEWS_FILE，v2.4 起的守卫文件），按类别换算成同样的事件；
   - 回测：事件历史文件（S03_NEWS_EVENTS_HISTORY，`python -m fwresearch news history` 生成）。
 同一（目标, 类别）30 分钟内的多条合并为一个事件，收到时间取最早的。
 v2.33：交易所级事件（"@交易所"）按“件”合并：与上一条相隔不到 12 小时的后续报道都并入同一事件、不延长守卫，守卫从第一条报道起最多 12 小时（VENUE_CLUSTER_H，用户设定）。
@@ -50,7 +50,7 @@ MERGE_MIN = 30
 #   第一条报道起 VENUE_CLUSTER_H 小时内的后续报道并入同一事件，不延长守卫；守卫从第一条报道起最多 VENUE_CLUSTER_H 小时。
 #   VENUE_CLUSTER_CHAIN = True：与上一条报道相隔不到 VENUE_CLUSTER_H 小时就算同一件事（连续报道只拦一次）。
 #   回测（事件历史文件）与实盘都经过 merge()，旧的历史文件不用重新生成也按新口径合并。
-#   与 fwresearch/blockbeats.py 的同名常量必须一致（测试检查）。
+#   与 fwresearch/news_rules.py 的同名常量必须一致（测试检查）。
 VENUE_CLUSTER_H = 12
 VENUE_CLUSTER_CHAIN = True                      # 用户选择（2026-12-09）：连续报道都算同一件事
 COLUMNS = ("news_bias", "news_category", "news_event_id", "news_attribution", "news_age_s", "news_venue_risk", "news_macro")
@@ -95,7 +95,7 @@ def coin_of(pair: str) -> str:
 
 
 def from_blocks(data: dict | None) -> list[dict]:
-    """news_blocks.json（BlockBeats / Odaily）→ 事件。"""
+    """news_blocks.json（Odaily）→ 事件。"""
     out = []
     for b in (data or {}).get("blocks") or []:
         cat = b.get("category")
@@ -165,7 +165,7 @@ def read_json(path: str | None) -> tuple[dict | None, float | None]:
 
 
 def file_state(data: dict | None, now: datetime, max_age_min: float) -> str:
-    """disabled / ok / degraded / stale / error（与 fwresearch.blockbeats.load_blocks 同一口径）。"""
+    """disabled / ok / degraded / stale / error（与 fwresearch.news_rules.load_blocks 同一口径）。"""
     if data is None:
         return "disabled"
     gen = _t((data or {}).get("generated_at"))
