@@ -392,7 +392,7 @@ hyper-trader 用解析后的策略 / 成本 / 风控设置）、依赖版本、�
 | Pockydetrader | `s03ft research portfolio --variant base --timerange 20220101-` | freqtrade 原生的多交易对、连续时间、共享余额回测（含框架全部入场检查） |
 | hyper-trader | `python3 scripts/research_matrix.py portfolio --since 2022-01-01` | 每个币连续时间回放，再按同时持仓数、总风险取舍、共享权益复利（`fwresearch/portfolio.py`，交易层近似：被挡掉之后的信号不重算、不查相关性） |
 
-组合回测的逐笔 CSV 在 `research/results/portfolio/<方案>.csv`，可交给 `lab stats --trades … --holdout-start …`。CSV 有 `regime` 列（开仓时行情：u / d / r / ?），结果里的 `by_regime` 按“行情 × 方向”给出笔数、净盈亏、胜率、每笔平均 R（v2.38，只描述，不做显著性判断）。
+组合回测的逐笔 CSV 在 `research/results/portfolio/<方案>.csv`，可交给 `lab stats --trades … --holdout-start …`。CSV 有 `regime` 列（开仓时行情：u / d / r / ?），结果里的 `by_regime` 按“行情 × 方向”给出笔数、净盈亏、胜率、每笔平均 R（v2.38，只描述，不做显著性判断）。v2.39 起另有 `asset` 列（开仓时单币趋势分桶：l / n / g / ?）和 `by_asset`。
 权益曲线按已平仓交易计算，不含持仓浮亏。
 
 **压力方案（每个只改一个因素）**：Pockydetrader 有 `cost2x`（每边 0.19%）、`delay1`（入场推迟一根 K 线，只在回测生效）；

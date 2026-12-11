@@ -341,6 +341,8 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）�
 | 状态未知 | `params.unknown`：`base` 用原值（默认）/ `skip` 不开仓 |
 | `exit_mode` 与 `luk_exit` | 只能设一处，同时设启动报错 |
 | 复盘 | 每笔交易的入场计划都记 `g=`（不论开关）；按开仓时的“行情 × 方向”拆分：`s03ft metrics`（`by_regime`，笔数、胜率、每笔 R、盈亏）、研究矩阵逐笔表、组合回测结果（`by_regime`，v2.38；R 未知的不计入平均 R，v2.36 以前的交易归入 unrecorded） |
+| 单币趋势（v2.39） | 两级趋势：市场级看上面的 `regime`，单币级 `fw_regime.asset`（日线 收盘 > EMA50 > EMA150 = 领先，反之落后，其余中性；50 / 150 是示例值）。每笔入场计划记 `a=`，复盘按“分桶 × 方向”拆分（`by_asset`）。只记录，不拦信号 |
+| 选股 / 选币（v2.39） | `fw_selection`（原 `luk_selection`）由框架对所有策略统一调用，默认关闭（MartinLukML05 默认打开）；规则和示例值见 `docs/REFERENCE.md`。对比用 `-c examples/configs/fw_selection_on.json` |
 
 回测对比：主配置不变，开启版多叠加一份 `-c examples/configs/regime_params_luk.json`（先改成你登记过的值）。每改一组值都是一次新的研究尝试，要登记。
 
