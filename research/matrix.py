@@ -438,6 +438,24 @@ def _entry_regime(tag) -> str:
     return next((p[2:] for p in head.split("|") if p.startswith("g=")), "")
 
 
+REGIME_NAMES = {"u": "up", "d": "down", "r": "range", "?": "unknown", "": "unrecorded"}
+
+
+def regime_breakdown(tf) -> dict:
+    """v2.38：按开仓时的行情状态 × 方向拆分（笔数、净盈亏、胜率、每笔平均 R；R 未知的不计入平均 R）。
+    键形如 "up·long"；没有 g= 记录的旧交易归入 "unrecorded"。只描述，不做显著性判断。"""
+    if tf is None or len(tf) == 0 or "regime" not in tf:
+        return {}
+    out: dict = {}
+    for (g, short), grp in tf.groupby([tf["regime"].fillna(""), tf["is_short"].astype(bool)], sort=True):
+        r = grp["R"].dropna().astype(float)
+        out[f"{REGIME_NAMES.get(g, g)}·{'short' if short else 'long'}"] = {
+            "count": int(len(grp)), "sum": round(float(grp["pnl"].sum()), 4),
+            "win_rate": round(float((grp["pnl"] > 0).mean()), 4),
+            "avg_R": round(float(r.mean()), 4) if len(r) else None, "n_R": int(len(r))}
+    return out
+
+
 def risk_of(t: dict, records: dict | None, risk_params: dict | None) -> tuple[float | None, str]:
     """（初始风险, 来源）：给了 records（回测旁路文件）时只用记录，缺记录即未知。"""
     kw = dict(risk_params or {})
@@ -636,7 +654,8 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                            "pnl": t["profit_abs"].values, "exit_reason": t["exit_reason"].values,
                            "notional": [a * float(r["open_rate"]) for a, r in zip(ent_amt, rows)],
                            "risk": [rk for rk, _ in risk], "risk_source": [src for _, src in risk],
-                           "is_short": [bool(r.get("is_short")) for r in rows]})
+                           "is_short": [bool(r.get("is_short")) for r in rows],
+                           "regime": [_entry_regime(r.get("enter_tag")) for r in rows]})   # v2.38：开仓时的行情状态
         csv = rdir / "trades.csv"
         tf.to_csv(csv, index=False)
         res.update(n_trades=int(len(t)), profit_abs=round(float(t["profit_abs"].sum()), 4) if len(t) else 0.0,
@@ -646,6 +665,7 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                    exits=t["exit_reason"].value_counts().to_dict(),
                    by_side={("short" if k else "long"): v for k, v in tf.groupby("is_short")["pnl"].agg(["count", "sum"]).round(4)
                             .to_dict("index").items()},
+                   by_regime=regime_breakdown(tf),
                    risk_sources=tf["risk_source"].value_counts().to_dict(), risk_params=req.get("risk_params"),
                    n_r_unknown=int(tf["R"].isna().sum()), result_hash=result_hash(tf),
                    risk_log_sha256=hashlib.sha256(Path(info["risk_log"]).read_bytes()).hexdigest()

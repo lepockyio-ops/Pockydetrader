@@ -340,7 +340,7 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）�
 | 离场参数和仓位 | 按开仓时的状态取值，持仓期间不变（MartinLukPullback：`target_r`、`exit_mode`；框架：`risk_scale`）。开仓时的状态写在入场计划 `g=`（u / d / r / ? 未知）里 |
 | 状态未知 | `params.unknown`：`base` 用原值（默认）/ `skip` 不开仓 |
 | `exit_mode` 与 `luk_exit` | 只能设一处，同时设启动报错 |
-| 复盘 | 每笔交易的入场计划都记 `g=`（不论开关）；`s03ft metrics` 和研究矩阵的逐笔表按开仓时的行情和方向拆分 |
+| 复盘 | 每笔交易的入场计划都记 `g=`（不论开关）；按开仓时的“行情 × 方向”拆分：`s03ft metrics`（`by_regime`，笔数、胜率、每笔 R、盈亏）、研究矩阵逐笔表、组合回测结果（`by_regime`，v2.38；R 未知的不计入平均 R，v2.36 以前的交易归入 unrecorded） |
 
 回测对比：主配置不变，开启版多叠加一份 `-c examples/configs/regime_params_luk.json`（先改成你登记过的值）。每改一组值都是一次新的研究尝试，要登记。
 
