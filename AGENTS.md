@@ -13,7 +13,7 @@
 
 - **不索取、不输出、不写入任何密钥**：私钥、API 钱包、交易所 Key、token。需要时请用户自己写进服务器上的环境文件。
 - **不下真实订单，不签名，不广播交易**。不运行 `freqtrade trade`，也不直接调用 freqtrade REST API 的 forceenter / forceexit。
-- 不修改 `dry_run`、`pair_whitelist`、`pairlists`、`pair_blacklist`、`fw_trade_direction`、`fw_pair_directions`、`fw_asset_classes`（资产类别与美股永续交易对）、`fw_entry`（入场下单方式）、`fw_kill_switch`（总开关；不要删除或修改 `user_data/fw_kill.json`）、`fw_news`（尤其 `live_orders`：实盘新闻单只能由用户放开）、`fw_risk_scaling`（弹性风险，只能由用户修改）、`fw_limits`（风险限制：agent 可以用 `python -m fwresearch limits` 生成候选文件 `user_data/fw_limits.candidate.json`，但可接受最大回撤必须由用户给出，合并进配置由用户确认）、`initial_state`、`order_time_in_force`、`fw_sim_only`、`fw_testnet_only`、`max_open_trades`、`FW_DEFAULTS` 等交易配置；不恢复已暂停的交易；不批准 FreqAI 模型。
+- 不修改 `dry_run`、`pair_whitelist`、`pairlists`、`pair_blacklist`、`fw_trade_direction`、`fw_pair_directions`、`fw_asset_classes`（资产类别与美股永续交易对）、`fw_entry`（入场下单方式）、`fw_kill_switch`（总开关；不要删除或修改 `user_data/fw_kill.json`）、`fw_news`（尤其 `live_orders`：实盘新闻单只能由用户放开）、`fw_risk_scaling`（弹性风险，只能由用户修改）、`fw_regime`（行情状态：打开 `gate` 或改阈值只能由用户决定）、`fw_limits`（风险限制：agent 可以用 `python -m fwresearch limits` 生成候选文件 `user_data/fw_limits.candidate.json`，但可接受最大回撤必须由用户给出，合并进配置由用户确认）、`initial_state`、`order_time_in_force`、`fw_sim_only`、`fw_testnet_only`、`max_open_trades`、`FW_DEFAULTS` 等交易配置；不恢复已暂停的交易；不批准 FreqAI 模型。
 - 不把想法改为 `approved`（`--by human` 只属于用户）。
 - 不为了让回测或检验“通过”而改阈值、删数据、挑区间、事后改样本外起点或删掉策略声明的压力方案；每换一次参数都是一次新的尝试，必须登记（`lab idea move --to backtesting`）。
 - 不改 `fwresearch/mcp_guard.py` 和 `deploy/openclaw/*.allow` 的白名单来放行交易、连接器或写文件类工具。
