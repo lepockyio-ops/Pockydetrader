@@ -22,6 +22,22 @@
     "ema": 50, "slope_days": 5, "adx_period": 14, "adx_min": 20, "confirm_days": 2
   }
 打开 gate 等于改了交易规则，回测对比时是一次新的研究尝试，要登记。
+
+v2.36：策略槽位与按行情改参数（用户设定 2026-12-11：震荡一套策略、趋势一套策略；上涨下跌逻辑相同，只改参数）
+  "fw_regime": {
+    "slots": {"up": "trend", "down": "trend", "range": null},   # 每种状态由哪个槽位的策略开仓；null = 空置（不开新仓）
+    "params": {
+      "enabled": true,
+      "unknown": "base",                   # 状态未知：base 用策略原值 / skip 不开仓
+      "up":   {"strategy": {"target_r": 4.0}},
+      "down": {"strategy": {"target_r": 2.5}, "risk_scale": 0.75}
+    }
+  }
+  - 策略用类属性 regime_slot 声明自己属于哪个槽位（MartinLukPullback = "trend"）。slots 设定后，只有当前状态的槽位
+    等于 regime_slot 的信号会保留。现在一个机器人只跑一个策略；震荡策略准备好后再加多策略路由。
+  - 策略用 regime_params 声明哪些参数可以按行情改（base 原值、类型、范围）；params 里写了未声明的键或越界，启动报错。
+  - 入场参数按信号那根 K 线的状态取值；开仓时的状态写进入场计划（g=），离场参数和 risk_scale 按它取值，持仓期间不变。
+  - 震荡不调参数（params 不接受 range）；进入震荡后已有持仓按开仓时的止盈止损走完（用户选择方案 A）。
 """
 from __future__ import annotations
 
@@ -45,7 +61,12 @@ DEFAULTS = {
     "adx_period": 14,
     "adx_min": 20.0,
     "confirm_days": 2,
+    "slots": None,        # v2.36：策略槽位，例如 {"up": "trend", "down": "trend", "range": null}；None = 不按槽位过滤
+    "params": None,       # v2.36：按行情改参数，见 params_settings()；None = 关闭
 }
+STATES = ("up", "down", "range")
+PARAM_STATES = ("up", "down")          # 用户设定（2026-12-11）：震荡不调参数，只由槽位决定开不开新仓
+PARAMS_DEFAULTS = {"enabled": False, "unknown": "base"}
 
 
 def _pos_int(v, name: str, lo: int = 1) -> int:
@@ -84,7 +105,89 @@ def settings(config: dict | None) -> dict:
     a = st["adx_min"]
     if isinstance(a, bool) or not isinstance(a, (int, float)) or not 0 <= a <= 100:
         raise ValueError("fw_regime.adx_min 必须是 0–100 之间的数")
+    sl = st["slots"]
+    if sl is not None:
+        if not isinstance(sl, dict) or set(sl) - set(STATES):
+            raise ValueError("fw_regime.slots 只能含 up / down / range")
+        if any(v is not None and (not isinstance(v, str) or not v.strip()) for v in sl.values()):
+            raise ValueError("fw_regime.slots 的值必须是槽位名或 null（空置）")
+        st["slots"] = {k: sl.get(k) for k in STATES}       # 没写的状态 = 空置
+    st["params"] = params_settings(st["params"])
     return st
+
+
+def params_settings(raw) -> dict:
+    """fw_regime.params：{"enabled", "unknown": base | skip, "up" / "down": {"strategy": {…}, "risk_scale": (0, 1]}}。
+    策略参数的键、类型和范围由策略的 regime_params 声明，在 check_params() 里核对。"""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("fw_regime.params 必须是 JSON 对象")
+    bad = set(raw) - set(PARAMS_DEFAULTS) - set(PARAM_STATES)
+    if "range" in bad:
+        raise ValueError("fw_regime.params 不接受 range：震荡不调参数，用 slots 或 allow 决定开不开新仓")
+    if bad:
+        raise ValueError(f"fw_regime.params 含未知参数：{sorted(bad)}")
+    st = {**PARAMS_DEFAULTS, **{k: raw[k] for k in PARAMS_DEFAULTS if k in raw}}
+    if not isinstance(st["enabled"], bool):
+        raise ValueError("fw_regime.params.enabled 必须是 true / false")
+    if st["unknown"] not in ("base", "skip"):
+        raise ValueError("fw_regime.params.unknown 必须是 base 或 skip")
+    for k in PARAM_STATES:
+        o = raw.get(k) or {}
+        if not isinstance(o, dict) or set(o) - {"strategy", "risk_scale"}:
+            raise ValueError(f"fw_regime.params.{k} 只能含 strategy / risk_scale")
+        strat = o.get("strategy") or {}
+        if not isinstance(strat, dict):
+            raise ValueError(f"fw_regime.params.{k}.strategy 必须是 JSON 对象")
+        rs = o.get("risk_scale", 1.0)
+        if isinstance(rs, bool) or not isinstance(rs, (int, float)) or not 0 < rs <= 1:
+            raise ValueError(f"fw_regime.params.{k}.risk_scale 必须在 (0, 1] 之间（只能减仓，用户设定）")
+        st[k] = {"strategy": dict(strat), "risk_scale": float(rs)}
+    return st
+
+
+def check_params(st: dict, spec: dict) -> None:
+    """核对 params 里的策略参数：只能是策略 regime_params 声明过的键，类型和范围要对。取值无效时报错。"""
+    p = st["params"]
+    for state in PARAM_STATES:
+        for k, v in p[state]["strategy"].items():
+            if k not in spec:
+                raise ValueError(f"fw_regime.params.{state}.strategy.{k}：策略没有声明这个参数（可改的：{sorted(spec)}）")
+            d = spec[k]
+            if "choices" in d:
+                if v not in d["choices"]:
+                    raise ValueError(f"fw_regime.params.{state}.strategy.{k} 必须是 {d['choices']} 之一")
+                continue
+            t = d.get("type", float)
+            ok = (isinstance(v, int) and not isinstance(v, bool)) if t is int else \
+                (isinstance(v, (int, float)) and not isinstance(v, bool))
+            if not ok or not d.get("min", -math.inf) <= v <= d.get("max", math.inf):
+                raise ValueError(f"fw_regime.params.{state}.strategy.{k} 必须是 {t.__name__}，"
+                                 f"在 {d.get('min')}–{d.get('max')} 之间")
+
+
+def state_name(v) -> str | None:
+    """regime 数值 → up / down / range；未知（NaN / None）→ None。"""
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return None
+    return NAMES.get(int(v))
+
+
+def param_value(st: dict, spec: dict, name: str, state: str | None):
+    """某个状态下参数的取值：params 打开且这个状态写了覆盖值就用覆盖值，否则用策略原值（base）。"""
+    base = spec[name]["base"]
+    p = st["params"]
+    if not p["enabled"] or state not in PARAM_STATES:
+        return base
+    return p[state]["strategy"].get(name, base)
+
+
+def risk_scale(st: dict, state: str | None) -> float:
+    p = st["params"]
+    if not p["enabled"] or state not in PARAM_STATES:
+        return 1.0
+    return p[state]["risk_scale"]
 
 
 def warmup_days(st: dict) -> int:
@@ -167,3 +270,11 @@ def allowed(state: float, is_short: bool, st: dict) -> bool:
     if state is None or (isinstance(state, float) and math.isnan(state)):
         return st["unknown"] == "allow"
     return side in st["allow"][NAMES[int(state)]]
+
+
+def slot_allows(state: float, slot: str | None, st: dict) -> bool:
+    """slots 设定时：当前状态的槽位是不是这个策略（slot）。空置（null）= 不开新仓；状态未知按 unknown。"""
+    name = state_name(state)
+    if name is None:
+        return st["unknown"] == "allow"
+    return slot is not None and st["slots"][name] == slot

@@ -126,6 +126,7 @@ flowchart TB
 | 止损距离 | 0.8%–3%；交易所端止损单 | 示例值 |
 | 杠杆 | 自动选择：强平距离 ≥ 3 倍止损距离；MartinLukPullback 上限 50 倍。单笔名义价值 ≤ 1 倍权益，多笔合计不设上限 | 示例值；合计不设上限为用户设定 |
 | 入场方式 | `auto`：策略逐个信号选择直接成交 / 挂同侧最优价 / 挂指定价 | 用户设定 |
+| 策略槽位 / 按行情改参数 | 关闭（v2.36，`fw_regime.slots` / `fw_regime.params`） | 用户设定 |
 | 行情状态 | 只算不拦：每根 K 线带 `regime` 列（加密货币看 BTC 日线：EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认）；按状态限制方向的开关 `fw_regime.gate` 关闭 | 参考 BTC、只算不拦：用户设定；指标阈值是示例值 |
 | 新闻守卫 | 开启（有新闻文件时）：利空拦做多、利好拦做空、交易所级事件（任何交易所）只拦做多 | 示例值（交易所级：用户设定） |
 | 宏观数据守卫 | 开启：快讯确认的 CPI、非农、议息等发布前 120 分钟到后 60 分钟不开新仓 | 示例值 |
@@ -312,6 +313,39 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）�
 
 打开后，不允许的方向的信号在生成时就被清掉（回测与实盘一致）；状态未知时 `block` 不开仓。打开 gate 或改任何阈值（`ema`、`slope_days`、`adx_period`、`adx_min`、`confirm_days`、`crypto_reference`）都改变了交易规则，回测对比时是一次新的研究尝试，要登记。取值无效时启动报错。
 - **数据要求**：策略的 `startup_candle_count` 要 ≥ 93（回测时日线也按这个根数预加载），否则 `regime` 全是未知。
+
+### 策略槽位与按行情改参数（v2.36）
+
+用户设定（2026-12-11）：震荡一套策略、趋势一套策略；上涨和下跌逻辑相同，只改参数；震荡策略还没准备好，槽位空置。两项都默认关闭。
+
+```json
+"fw_regime": {
+  "slots": {"up": "trend", "down": "trend", "range": null},
+  "params": {
+    "enabled": true,
+    "unknown": "base",
+    "up":   {"strategy": {"target_r": 4.0}},
+    "down": {"strategy": {"target_r": 2.5}, "risk_scale": 0.75}
+  }
+}
+```
+
+（数字只是写法示例，不是建议值。）
+
+| 项 | 规则 |
+|---|---|
+| 槽位 `slots` | 每种状态由哪个槽位的策略开新仓；`null` = 空置，不开新仓。策略用类属性 `regime_slot` 声明自己的槽位（MartinLukPullback = `trend`）。没写的状态按空置处理；状态未知按 `fw_regime.unknown`（默认 block） |
+| 已有持仓 | 进入震荡（或换槽位）后照常管理，按开仓时的止盈止损走完，不会被平掉（用户选择） |
+| 参数 `params` | 只接受 `up`、`down`（震荡不调参数）。`strategy` 里只能写策略 `regime_params` 声明过的参数，类型和范围不对启动报错；`risk_scale` 在 (0, 1] 之间，只能减仓 |
+| 入场参数 | 按信号那根 K 线的状态取值（MartinLukPullback：`support_period`、`stop_period`、`pullback_tol`） |
+| 离场参数和仓位 | 按开仓时的状态取值，持仓期间不变（MartinLukPullback：`target_r`、`exit_mode`；框架：`risk_scale`）。开仓时的状态写在入场计划 `g=`（u / d / r / ? 未知）里 |
+| 状态未知 | `params.unknown`：`base` 用原值（默认）/ `skip` 不开仓 |
+| `exit_mode` 与 `luk_exit` | 只能设一处，同时设启动报错 |
+| 复盘 | 每笔交易的入场计划都记 `g=`（不论开关）；`s03ft metrics` 和研究矩阵的逐笔表按开仓时的行情和方向拆分 |
+
+回测对比：主配置不变，开启版多叠加一份 `-c examples/configs/regime_params_luk.json`（先改成你登记过的值）。每改一组值都是一次新的研究尝试，要登记。
+
+现在一个机器人只跑一个策略：槽位只决定这个策略在哪些状态开仓。震荡策略准备好后，再加一个路由策略，把两个槽位的策略放进同一个机器人。
 
 ### 新闻来源
 

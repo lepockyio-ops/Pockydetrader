@@ -48,8 +48,14 @@ def compute(trades: list[dict]) -> dict:
     for t in ordered:
         if "tag" in t:
             by_tag[t["tag"]].append(t)
+    by_regime = defaultdict(list)                                # v2.36：按开仓时的行情状态（入场计划里的 g=）
+    for t in ordered:
+        if "regime" in t:
+            side = "short" if t.get("is_short") else "long"
+            by_regime[f"{t['regime']}·{side}"].append(t)
     return {"total": stats(ordered), "by_coin": {c: stats(v) for c, v in sorted(by.items())},
             "by_tag": {k: stats(v) for k, v in sorted(by_tag.items())},
+            "by_regime": {k: stats(v) for k, v in sorted(by_regime.items())},
             "evidence": "已核验事实（由日志或交易记录逐笔计算）；n < 30 时任何结论都属证据不足"}
 
 
@@ -63,6 +69,9 @@ def to_markdown(m: dict, title: str) -> str:
     if m.get("by_tag"):
         lines += ["", "| 策略标记 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
         lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_tag"].items()]
+    if m.get("by_regime"):
+        lines += ["", "| 开仓时行情·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_regime"].items()]
     t = m["total"]
     if t.get("r_unknown"):
         lines += ["", f"初始风险没有记录 {t['r_unknown']} 笔（净盈亏 {t['r_unknown_pnl']}）：期望值（R）只按有记录的 {t['r_known']} 笔计算，"
@@ -166,8 +175,24 @@ def from_freqtrade(trades: list[dict], init_risk: dict[int, float] | None = None
         out.append({"coin": str(t.get("pair", "")).split("/")[0], "pnl": pnl,
                     "r": round(r, 3) if r is not None else None, "risk_source": src,
                     "r_est": round(r_est, 3) if r_est is not None else None, "exit_reason": t.get("exit_reason"),
-                    "close_time": t.get("close_date"), "tag": strategy_tag(t.get("enter_tag"))})
+                    "close_time": t.get("close_date"), "tag": strategy_tag(t.get("enter_tag")),
+                    "regime": entry_regime(t.get("enter_tag")), "is_short": bool(t.get("is_short"))})
     return out
+
+
+REGIME_NAMES = {"u": "上涨", "d": "下跌", "r": "震荡", "?": "未知"}
+
+
+def entry_regime(enter_tag) -> str:
+    """入场计划里开仓时的行情状态（v2.36 的 g= 字段）；v2.36 以前的交易记为“未记录”。"""
+    s = str(enter_tag or "")
+    if not s.startswith("fw|"):
+        return "未记录"
+    head = s.split("|u=", 1)[0]
+    for part in head.split("|"):
+        if part.startswith("g="):
+            return REGIME_NAMES.get(part[2:], "未知")
+    return "未记录"
 
 
 def strategy_tag(enter_tag) -> str:

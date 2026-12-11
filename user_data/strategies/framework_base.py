@@ -246,9 +246,10 @@ def isolated_leverage(stop_dist: float, max_lev: float, mm: float, fw: dict = FW
 
 
 PLAN_PREFIX = "fw|"
+RG_CODES = {"up": "u", "down": "d", "range": "r"}           # v2.36：入场计划里的行情状态（g=）
 
 
-def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None) -> str:
+def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None) -> str:
     """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。entry：limit 模式的挂单价（v2.19，可选）；
     mode：这个信号的下单方式（v2.20，auto 模式用，可选）。"""
     sv = f"{float(stop):.10g}" if stop is not None and stop == stop else "nan"
@@ -260,6 +261,8 @@ def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None)
         tag += f"|m={mode.strip().lower()[:8].replace('|', '')}"
     if isinstance(news, str) and news.strip():                 # v2.22：这一笔是按哪个新闻事件开的
         tag += f"|n={news.strip()[:24].replace('|', '').replace('=', '')}"
+    if regime is not None:                                     # v2.36：信号那根 K 线的行情状态（u / d / r；? = 未知）
+        tag += f"|g={regime}"
     return (tag + f"|u={user}")[:255] if user else tag
 
 
@@ -286,7 +289,7 @@ def decode_plan(tag) -> dict | None:
     if stop != stop or stop <= 0:
         return None
     return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", ""), "entry": entry, "mode": parts.get("m") or None,
-            "news": parts.get("n") or None}
+            "news": parts.get("n") or None, "regime": {"u": "up", "d": "down", "r": "range"}.get(parts.get("g") or "")}
 
 
 def _utc(s) -> pd.Timestamp:
@@ -317,6 +320,9 @@ class FrameworkStrategy(IStrategy):
     framework_params: dict = {}                # 子类覆盖框架参数，例如 {"risk_per_trade": 0.003}
     risk_scaling: dict | None = None           # v2.24：弹性风险（回撤越深，单笔与总在险风险越小），见 fw_ops.scale_settings；配置 fw_risk_scaling 覆盖
     uses_news: bool = False                    # v2.22：True = 框架给数据框加新闻列（news_bias 等，见 fw_news.py）；研究要求新闻事件历史
+    # v2.36：策略槽位（fw_regime.slots 用）与可以按行情改的参数（fw_regime.params 用），见 fw_regime.py。
+    regime_slot: str | None = None             # 例如 "trend"；None = 不属于任何槽位（slots 设定后不会开仓）
+    regime_params: dict = {}                   # {"名": {"base": 原值, "type": int | float, "min", "max"} 或 {"base", "choices"}}
 
     @property
     def fw(self) -> dict:
@@ -539,8 +545,16 @@ class FrameworkStrategy(IStrategy):
             raise ValueError("风险限制设置有问题：" + "；".join(lp))
         rs = self.scaling_settings()                       # v2.24：弹性风险；取值无效时报错
         rg = self.regime_settings()                        # v2.35：行情状态；取值无效时报错
+        RG.check_params(rg, self.regime_params)            # v2.36：params 里的策略参数必须是策略声明过的
+        if rg["slots"] is not None and not self.is_template and self.regime_slot not in set(rg["slots"].values()):
+            raise ValueError(f"fw_regime.slots 里没有这个策略的槽位（{self.regime_slot}）：设定后它永远不会开仓")
         if rg["gate"]:
             logger.info("行情状态过滤已打开：%s；状态未知时 %s", rg["allow"], rg["unknown"])
+        if rg["slots"] is not None:
+            logger.info("策略槽位：%s；本策略槽位 %s", rg["slots"], self.regime_slot)
+        if rg["params"]["enabled"]:
+            logger.info("按行情改参数已打开：%s", rg["params"])
+        self.validate_settings()                           # v2.36：策略自己的配置校验（可选）
         if not self.is_template:
             logger.info("风险设置：单笔 %s、总在险 %s（来源：%s）；持仓数上限 %s；弹性风险：%s", self.fw.get("risk_per_trade"),
                         self.fw.get("max_open_risk"),
@@ -597,6 +611,10 @@ class FrameworkStrategy(IStrategy):
         ]
 
     # ---------------------------------------------------------- 策略可覆盖的钩子
+    def validate_settings(self) -> None:
+        """策略自己的配置校验（v2.36，可选覆盖）：bot_start 时调用，取值无效时抛 ValueError。策略不要覆盖 bot_start。"""
+        return None
+
     def take_profit_legs(self, trade: Trade) -> list[tuple[float, float, str]]:
         """分批止盈：[(R 倍数, 占初始仓位比例, 标签)]，例如 [(2.0, 0.5, "tp_2R")]。默认不分批。"""
         return []
@@ -619,9 +637,10 @@ class FrameworkStrategy(IStrategy):
         if df is None or df.empty or not ({"enter_long", "enter_short"} & set(df.columns)):
             return df
         sides = [c for c in ("enter_long", "enter_short") if c in df.columns]
+        df["_fw_rg"] = df["regime"] if "regime" in df else float("nan")   # v2.36：信号行的状态，随 delay1 一起推迟
         delay = int(self.fw.get("research_entry_delay_bars") or 0)
         if delay > 0 and self._runmode() in RESEARCH_RUNMODES:
-            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag")
+            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg")
                     if c in df.columns]
             df[cols] = df[cols].shift(delay)
             for c in sides:
@@ -630,7 +649,7 @@ class FrameworkStrategy(IStrategy):
         for c in sides:                                    # v2.13：配置不允许的方向，信号在这里清掉（回测与实盘一致）
             if not self.side_allowed(pair, c == "enter_short"):
                 df[c] = 0
-        self._apply_regime_gate(df, pair, sides)           # v2.35：fw_regime.gate 打开时按行情状态清掉不允许的方向
+        self._apply_regime_gate(df, pair, sides, "_fw_rg")  # v2.35 / v2.36：gate、槽位、params.unknown = skip
         vol24 = self._vol24(df, pair)                       # v2.29：过去 24 小时成交额（与 VolumePairList 同一算法）
         pit = (getattr(self, "config", None) or {}).get("fw_pit_filters")
         if pit and self._runmode() in RESEARCH_RUNMODES:   # v2.29（审查高 1）：按当时的流动性与上市天数选币
@@ -650,9 +669,10 @@ class FrameworkStrategy(IStrategy):
         mod = (df["fw_entry_mode"] if "fw_entry_mode" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.20
         nev = (df["fw_news_ev"] if "fw_news_ev" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.22
         user = df["enter_tag"][m].fillna("").astype(str) if "enter_tag" in df else pd.Series("", index=df.index[m])
+        rgc = [RG_CODES.get(RG.state_name(v), "?") for v in df["_fw_rg"][m]]          # v2.36：开仓时的行情状态
         df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv, ev, md if isinstance(md, str) else None,
-                                              nv if isinstance(nv, str) else None)
-                                  for sv, cv, tv, uv, ev, md, nv in zip(stop, cap, df["date"][m], user, ent, mod, nev)]
+                                              nv if isinstance(nv, str) else None, gv)
+                                  for sv, cv, tv, uv, ev, md, nv, gv in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc)]
         return df
 
     # ---------------------------------------------------------- 行情状态（v2.35，fw_regime.py）
@@ -715,18 +735,57 @@ class FrameworkStrategy(IStrategy):
             df["regime"] = float("nan")
         return df
 
-    def _apply_regime_gate(self, df: DataFrame, pair: str | None, sides: list) -> None:
-        """fw_regime.gate = true 时：按状态清掉不允许的方向的信号（默认关闭：只算不拦）。"""
+    def _apply_regime_gate(self, df: DataFrame, pair: str | None, sides: list, col: str = "regime") -> None:
+        """按行情状态清掉信号（默认都关闭：只算不拦）：
+        - gate（v2.35）：按 allow 清掉不允许的方向；
+        - slots（v2.36）：当前状态的槽位不是这个策略的 regime_slot（或空置）就清掉；
+        - params.unknown = skip（v2.36）：params 打开且状态未知时清掉。"""
         st = self.regime_settings()
-        if not st["gate"] or "regime" not in df:
+        if col not in df:
             return
-        state = df["regime"]
+        state = df[col]
         for c in sides:
             short = c == "enter_short"
-            ok = state.map(lambda v: RG.allowed(v, short, st))
-            blocked = (df[c] == 1) & ~ok.astype(bool)
+            ok = pd.Series(True, index=df.index)
+            if st["gate"]:
+                ok &= state.map(lambda v: RG.allowed(v, short, st)).astype(bool)
+            if st["slots"] is not None:
+                ok &= state.map(lambda v: RG.slot_allows(v, self.regime_slot, st)).astype(bool)
+            p = st["params"]
+            if p["enabled"] and p["unknown"] == "skip":
+                ok &= state.notna()
+            blocked = (df[c] == 1) & ~ok
             if blocked.any():
                 df.loc[blocked, c] = 0
+
+    def regime_param(self, df: DataFrame, name: str) -> pd.Series:
+        """按每一行的行情状态取策略参数（v2.36）。在 populate_entry_trend 里用（regime 列由框架在这之前加好）。
+        params 关闭、状态未知或震荡时 = 策略原值。"""
+        st, spec = self.regime_settings(), self.regime_params
+        base = spec[name]["base"]
+        if not st["params"]["enabled"] or "regime" not in df:
+            return pd.Series([base] * len(df), index=df.index, dtype=object if "choices" in spec[name] else None)
+        vals = {s: RG.param_value(st, spec, name, s) for s in RG.STATES}
+        return df["regime"].map(lambda v: vals.get(RG.state_name(v), base))
+
+    def regime_param_values(self, name: str) -> list:
+        """这个参数在各状态下可能用到的全部取值（populate_indicators 里按它们分别算指标）。"""
+        st, spec = self.regime_settings(), self.regime_params
+        out = [spec[name]["base"]] + [RG.param_value(st, spec, name, s) for s in RG.PARAM_STATES]
+        return list(dict.fromkeys(out))
+
+    def trade_regime(self, trade) -> str | None:
+        """这笔交易开仓时的行情状态（入场计划里的 g=）；v2.36 之前开的仓或状态未知返回 None。"""
+        plan = decode_plan(getattr(trade, "enter_tag", None))
+        return plan.get("regime") if plan else None
+
+    def trade_param(self, trade, name: str):
+        """按开仓时的行情状态取参数（离场类参数用，持仓期间不变）。"""
+        return RG.param_value(self.regime_settings(), self.regime_params, name, self.trade_regime(trade))
+
+    def _regime_risk_scale(self, entry_tag) -> float:
+        plan = decode_plan(entry_tag)
+        return RG.risk_scale(self.regime_settings(), plan.get("regime") if plan else None)
 
     # ---------------------------------------------------------- 选币与名额（v2.29）
     _signal_reg: dict = {}
@@ -1111,7 +1170,8 @@ class FrameworkStrategy(IStrategy):
                 return 0                                                   # 没有计划或止损不合规：不入场
             fw = dict(self.fw_for(pair))
             ss = self.session_scale(pair, current_time)                                        # v2.30：标的休市时降低
-            fw["risk_per_trade"] = float(fw["risk_per_trade"]) * self.risk_scale(current_time)[0] * ss   # v2.24：弹性风险
+            fw["risk_per_trade"] = (float(fw["risk_per_trade"]) * self.risk_scale(current_time)[0] * ss   # v2.24：弹性风险
+                                    * self._regime_risk_scale(entry_tag))                           # v2.36：按开仓时的行情
             dist = self._sizing_dist(pair, stop_distance(current_rate, stop, short), ss)        # v2.31：休市按跳空下限
             stake = stake_for(self.wallets.get_total_stake_amount(), dist, leverage, fw)
             if min_stake and stake < min_stake:
