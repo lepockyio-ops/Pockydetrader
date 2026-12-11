@@ -1,0 +1,13 @@
+{
+  "_说明": "只用于测量（fwresearch limits）：让限制在回测里不起作用，测出策略本身的持仓数、持仓时长与回撤。不是建议值，不要用于交易。",
+  "max_open_trades": -1,
+  "fw_limits": {
+    "risk_per_trade": 0.001,
+    "max_open_risk": 0.999,
+    "corr_threshold": null,
+    "max_hold_days": null
+  },
+  "fw_risk_scaling": {
+    "enabled": false
+  }
+}

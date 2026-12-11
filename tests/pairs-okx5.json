@@ -1,0 +1,17 @@
+{
+  "_说明": "只用于测试：本地 OKX 测试数据的 5 个交易对（配置默认用动态列表，回测需要固定列表）",
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "exchange": {
+    "pair_whitelist": [
+      "BTC/USDT:USDT",
+      "ETH/USDT:USDT",
+      "SOL/USDT:USDT",
+      "BNB/USDT:USDT",
+      "HYPE/USDT:USDT"
+    ]
+  }
+}
