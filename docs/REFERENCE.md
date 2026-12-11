@@ -19,6 +19,9 @@
 | `deploy/` | 一键部署、systemd、sudoers、4 个 agent 的工作区与技能 |
 | `user_data/strategies/fw_news.py`、`fwresearch/news_events.py`、`fwresearch/eqn.py` | 新闻事件（v2.22）：给策略的数据列与按方向守卫、事件分类与事件文件、EQN 事件触发扫描 |
 | `user_data/strategies/MartinLukPullback.py` | **默认策略**（v2.23）：趋势回踩代理，未经验证 |
+| `user_data/strategies/fw_regime.py`、`fw_selection.py` | 行情状态（市场级 + 单币级两级趋势，v2.35 / v2.39）、选股 / 选币（v2.39，默认关闭） |
+| `user_data/strategies/FwRouter.py`、`fw_router.py` | 策略路由（v2.40）：按行情状态在一个机器人里切换子策略 |
+| `user_data/strategies/MartinLukML05.py` | ML05 复现（5 分钟，未经验证，见 `docs/ML05_REPLICATION.md`） |
 | `s03ft/testnet_ops.py` | 官方模拟盘交易对体检与只读对账（v2.26） |
 | `fwresearch/limits.py`、`research/limits-measure.json` | 按回测推导交易限制（v2.23）；测量配置不是建议值 |
 | `examples/strategies/NewsEventExample.py` | 新闻事件做空示例（只用于验证接口） |
@@ -122,6 +125,23 @@ v2.39 起是框架能力：配置键 `fw_selection`（原 `luk_selection`，旧�
 freqtrade backtesting -c $S03_FT_CONFIG -c user_data/pairs/<配置名>.static.json -c examples/configs/fw_selection_on.json \
   --strategy MartinLukPullback --timeframe 1h --timerange <起点>-
 ```
+
+## 策略路由 `FwRouter`（v2.40，2026-12-11）
+
+用户设定：震荡一套策略、趋势一套策略；震荡策略还没准备好，第一版只在趋势槽位挂 MartinLukPullback，震荡槽位空置。
+
+| 项 | 规则 |
+|---|---|
+| 配置 | `fw_router`：`{槽位: 子策略类名或 null}`，默认 `{"trend": "MartinLukPullback", "range": null}`；状态 → 槽位照旧写在 `fw_regime.slots`。示例叠加配置 `examples/configs/router_trend_only.json` |
+| 子策略 | `user_data/strategies/<类名>.py` 里的同名类，继承 `FrameworkStrategy`；类属性 `regime_slot` 必须与挂的槽位同名；`timeframe` 必须与路由相同（第一版不做跨周期） |
+| 指标 | 每个子策略用自己的 `advise_indicators`（含 `@informative` 日线）在原始数据上算，列名加前缀 `fwr_<槽位>__`，互不覆盖 |
+| 入场 | 每根 K 线按当时的状态找槽位，只取那个子策略的信号（`enter_*`、`fw_stop`、`fw_entry_cap`、`fw_priority` 等）；入场计划记子策略类名 `k=`。状态未知：只挂一个子策略时交给它（再按 `fw_regime.unknown`），挂了多个时不开新仓 |
+| 离场 | `strategy_exit`、`take_profit_legs` 交回开仓的子策略（按 `k=`；v2.40 以前开的仓在只挂一个子策略时交给它）；子策略的 `populate_exit_trend` 信号只作用于它自己开的仓。止损、总开关、最长持有等由框架统一处理 |
+| 风险与名额 | 同一个机器人统一计算；单笔风险、总在险风险、弹性风险用主策略（第一个挂了策略的槽位）的默认值，配置 `fw_limits` / `fw_risk_scaling` 照常覆盖。子策略风险参数不同时启动告警 |
+| 选股 | `fw_selection` 由路由调用一次，按配置（默认关闭）；子策略自己的默认开关（MartinLukML05 默认打开）在路由下不生效 |
+| 版本快照 | 代码哈希包括路由和全部子策略文件、`fw_regime.py`、`fw_selection.py`、`fw_router.py`；参数快照加入 `fw_regime`、`fw_selection`、`fw_router` |
+
+一致性核验（已核验事实）：OKX 永续 BTC / ETH / SOL，1h，2025-06-01 至 2026-12-11，叠加 `router_trend_only.json`，`--strategy FwRouter` 与 `--strategy MartinLukPullback` 的 420 笔交易逐笔相同（开平时间、盈亏、离场原因；入场标签只多 `k=`）。这是代码一致性检查，不是策略有效性的证据。
 
 ## freqtrade 2026.11 适配记录（2026-12-06）
 
