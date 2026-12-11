@@ -9,6 +9,7 @@
 | 仓位：单笔风险（含成本与资金费预留）、名义价值 ≤ 1 倍权益 | `populate_indicators()`：指标 |
 | 杠杆：强平距离 ≥ 3 倍止损距离，且不超过上限与交易所上限 | `populate_entry_trend()`：`enter_long` 或 `enter_short`、`fw_stop`（绝对止损价）、可选 `fw_entry_cap`、`fw_entry_price`（v2.19，挂单价）、`fw_entry_mode`（v2.20，这一笔的下单方式） |
 | 交易方向：按配置 `fw_trade_direction` / `fw_pair_directions` 清掉不允许方向的信号，下单前再查一次 | |
+| 行情状态（v2.35，`fw_regime.py`）：每根 K 线带 `regime` 列（1 上涨 / -1 下跌 / 0 震荡 / NaN 未知，加密货币看 BTC 日线）；`fw_regime.gate` 打开时按状态清掉不允许方向的信号（默认关闭） | 可选：在 `populate_entry_trend()` 里读 `regime`（`populate_indicators()` 里还没有这一列） |
 | 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、可选的官方日历守卫、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |
 | 监控告警、官方事件日历、复盘指标、研究矩阵、`s03ft` 命令、OpenClaw 运维、一键部署 | 可选 `framework_params`：覆盖框架默认值 |

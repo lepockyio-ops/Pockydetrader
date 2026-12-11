@@ -50,6 +50,7 @@ import fw_venue as V                                   # v2.16：官方模拟盘
 import fw_entry as E                                   # v2.19：入场下单方式（taker / maker / limit）
 import fw_ops as O                                     # v2.21：版本快照、执行记录、总开关
 import fw_news as N                                    # v2.22：新闻事件（信号数据列、按方向守卫、影子账本）
+import fw_regime as RG                                 # v2.35：行情状态（上涨 / 下跌 / 震荡，日线）
 from fw_sessions import make_calendar
 
 logger = logging.getLogger(__name__)
@@ -537,6 +538,9 @@ class FrameworkStrategy(IStrategy):
         if lp and not self.is_template:
             raise ValueError("风险限制设置有问题：" + "；".join(lp))
         rs = self.scaling_settings()                       # v2.24：弹性风险；取值无效时报错
+        rg = self.regime_settings()                        # v2.35：行情状态；取值无效时报错
+        if rg["gate"]:
+            logger.info("行情状态过滤已打开：%s；状态未知时 %s", rg["allow"], rg["unknown"])
         if not self.is_template:
             logger.info("风险设置：单笔 %s、总在险 %s（来源：%s）；持仓数上限 %s；弹性风险：%s", self.fw.get("risk_per_trade"),
                         self.fw.get("max_open_risk"),
@@ -609,6 +613,8 @@ class FrameworkStrategy(IStrategy):
         （v2.5 之前的做法：挂单期间出现新信号、成交价更优或重启后，止损可能换成别的或丢失）。"""
         if self.uses_news and dataframe is not None and not dataframe.empty:
             dataframe = self._add_news_columns(dataframe, metadata)
+        if dataframe is not None and not dataframe.empty:   # v2.35：行情状态列，所有策略都有
+            dataframe = self._add_regime_columns(dataframe, metadata)
         df = super().advise_entry(dataframe, metadata)
         if df is None or df.empty or not ({"enter_long", "enter_short"} & set(df.columns)):
             return df
@@ -624,6 +630,7 @@ class FrameworkStrategy(IStrategy):
         for c in sides:                                    # v2.13：配置不允许的方向，信号在这里清掉（回测与实盘一致）
             if not self.side_allowed(pair, c == "enter_short"):
                 df[c] = 0
+        self._apply_regime_gate(df, pair, sides)           # v2.35：fw_regime.gate 打开时按行情状态清掉不允许的方向
         vol24 = self._vol24(df, pair)                       # v2.29：过去 24 小时成交额（与 VolumePairList 同一算法）
         pit = (getattr(self, "config", None) or {}).get("fw_pit_filters")
         if pit and self._runmode() in RESEARCH_RUNMODES:   # v2.29（审查高 1）：按当时的流动性与上市天数选币
@@ -647,6 +654,79 @@ class FrameworkStrategy(IStrategy):
                                               nv if isinstance(nv, str) else None)
                                   for sv, cv, tv, uv, ev, md, nv in zip(stop, cap, df["date"][m], user, ent, mod, nev)]
         return df
+
+    # ---------------------------------------------------------- 行情状态（v2.35，fw_regime.py）
+    def regime_settings(self) -> dict:
+        return RG.settings(getattr(self, "config", None))
+
+    def regime_reference(self, pair: str | None) -> str | None:
+        """判断行情状态看哪个交易对：加密货币默认看 BTC（crypto_reference = pair 时看自己）；归入资产类别的（美股永续等）看自己。"""
+        if not pair:
+            return None
+        if self.asset_class(pair):
+            return pair
+        return self._btc_pair(pair) if self.regime_settings()["crypto_reference"] == "btc" else pair
+
+    def _regime_warn(self, key: str, msg: str, *args) -> None:
+        seen = getattr(self, "_regime_warned", None)
+        if seen is None:
+            seen = self._regime_warned = set()
+        if key not in seen:
+            seen.add(key)
+            logger.warning(msg, *args)
+
+    def regime_daily(self, ref: str) -> DataFrame | None:
+        """参考标的的日线行情状态（按最后一根日线缓存）。取不到日线时返回 None。"""
+        st = self.regime_settings()
+        try:
+            daily = self.dp.get_pair_dataframe(ref, "1d")
+        except Exception:                                   # noqa: BLE001
+            daily = None
+        if daily is None or daily.empty:
+            return None
+        key = (ref, len(daily), str(daily["date"].iloc[-1]), json.dumps(st, sort_keys=True))
+        cache = getattr(self, "_regime_cache", None)
+        if cache is None:
+            cache = self._regime_cache = {}
+        if key not in cache:
+            for k in [k for k in cache if k[0] == ref]:
+                del cache[k]
+            cache[key] = RG.daily_regime(daily, st)
+        return cache[key]
+
+    def _add_regime_columns(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        """给数据框加 regime 列（1 上涨 / -1 下跌 / 0 震荡 / NaN 未知）：参考标的 D 日日线收盘后才生效，没有前视。
+        出错或取不到日线时整列 NaN 并记一次警告（gate 打开时按 unknown 处理）。"""
+        df = dataframe.copy()
+        pair = (metadata or {}).get("pair") or ""
+        df["regime"] = float("nan")
+        try:
+            ref = self.regime_reference(pair)
+            reg = self.regime_daily(ref) if ref else None
+            if reg is None:
+                self._regime_warn(f"nodata:{ref}", "行情状态：取不到 %s 的日线，regime 为未知", ref)
+                return df
+            df["regime"] = RG.align(df["date"], reg, self.timeframe)
+            if df["regime"].isna().all():
+                self._regime_warn(f"short:{ref}", "行情状态：%s 的日线不够 %d 根，regime 为未知（startup_candle_count 太小或历史不足）",
+                                  ref, RG.warmup_days(self.regime_settings()) + 1)
+        except Exception:                                   # noqa: BLE001
+            logger.exception("行情状态列生成出错（按未知处理）：%s", pair)
+            df["regime"] = float("nan")
+        return df
+
+    def _apply_regime_gate(self, df: DataFrame, pair: str | None, sides: list) -> None:
+        """fw_regime.gate = true 时：按状态清掉不允许的方向的信号（默认关闭：只算不拦）。"""
+        st = self.regime_settings()
+        if not st["gate"] or "regime" not in df:
+            return
+        state = df["regime"]
+        for c in sides:
+            short = c == "enter_short"
+            ok = state.map(lambda v: RG.allowed(v, short, st))
+            blocked = (df[c] == 1) & ~ok.astype(bool)
+            if blocked.any():
+                df.loc[blocked, c] = 0
 
     # ---------------------------------------------------------- 选币与名额（v2.29）
     _signal_reg: dict = {}

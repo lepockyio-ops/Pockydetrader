@@ -6,7 +6,7 @@
 
 | 层 | 作用 |
 |---|---|
-| **信息层** | 取行情；把新闻（EQN 实时、Odaily / BlockBeats 每 5 分钟）分类成币种事件、交易所事件和宏观数据发布 |
+| **信息层** | 取行情；把新闻（EQN 实时、Odaily / BlockBeats 每 5 分钟）分类成币种事件、交易所事件和宏观数据发布；判断行情状态（上涨 / 下跌 / 震荡，v2.35） |
 | **策略层** | 策略类根据行情和新闻给出入场信号、止损价和离场规则 |
 | **风控层** | 逐项检查后按风险定仓、选杠杆：方向、新闻与宏观守卫、美股时段、止损距离、按类别的持仓数（名额按信号优先级分配）、同方向净敞口上限、总在险风险、相关性、总开关 |
 | **交易层** | freqtrade 下单、挂交易所端止损单、处理部分成交，连接回测、模拟盘、官方模拟盘或实盘 |
@@ -57,6 +57,7 @@ flowchart TB
     MD[行情：K 线、标记价、资金费、订单簿]
     NEWS[新闻：EQN 实时推送 + Odaily / BlockBeats 每 5 分钟]
     EV[事件：币种利空 / 利好、交易所事件、宏观数据发布、个股事件]
+    RG[行情状态：上涨 / 下跌 / 震荡（BTC 日线）]
   end
   subgraph STRAT[策略层]
     S[策略类：入场信号、止损价、最差入场价、下单方式、离场规则]
@@ -74,6 +75,8 @@ flowchart TB
   end
   MD --> S
   NEWS --> EV --> S
+  MD --> RG --> S
+  RG -.->|可选：按状态限制方向| G
   EV --> G
   S -->|信号 + 入场计划| G --> SZ --> O --> SL
   SL --> M
@@ -82,7 +85,7 @@ flowchart TB
 
 | 层 | 做什么 | 主要代码 |
 |---|---|---|
-| **信息层** | 取行情；采集新闻并分类成事件（谁出事、利空还是利好、宏观数据何时发布），写进事件文件 | freqtrade 数据接口；`fwresearch/eqn.py`、`fwresearch/blockbeats.py`、`fwresearch/odaily.py`、`fwresearch/news_events.py` |
+| **信息层** | 取行情；采集新闻并分类成事件（谁出事、利空还是利好、宏观数据何时发布），写进事件文件；按日线判断行情状态 | freqtrade 数据接口；`user_data/strategies/fw_regime.py`；`fwresearch/eqn.py`、`fwresearch/blockbeats.py`、`fwresearch/odaily.py`、`fwresearch/news_events.py` |
 | **策略层** | 根据行情和新闻数据给出信号；每个信号带上止损价、最差入场价、下单方式；决定离场 | `user_data/strategies/MartinLukPullback.py`（默认）、`MyStrategy.py`（空白模板）、`examples/strategies/` |
 | **风控层** | 把信号变成“入场计划”随订单保存；下单前逐项检查；按风险定仓、选杠杆；成交后绑定止损 | `user_data/strategies/framework_base.py` 及 `fw_*.py` |
 | **交易层** | freqtrade 下单、挂交易所端止损单、处理部分成交与撤单；连接回测、本机模拟、官方模拟盘或实盘 | freqtrade；`fw_entry.py`、`fw_venue.py`；`user_data/config*.json` |
@@ -123,6 +126,7 @@ flowchart TB
 | 止损距离 | 0.8%–3%；交易所端止损单 | 示例值 |
 | 杠杆 | 自动选择：强平距离 ≥ 3 倍止损距离；MartinLukPullback 上限 50 倍。单笔名义价值 ≤ 1 倍权益，多笔合计不设上限 | 示例值；合计不设上限为用户设定 |
 | 入场方式 | `auto`：策略逐个信号选择直接成交 / 挂同侧最优价 / 挂指定价 | 用户设定 |
+| 行情状态 | 只算不拦：每根 K 线带 `regime` 列（加密货币看 BTC 日线：EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认）；按状态限制方向的开关 `fw_regime.gate` 关闭 | 参考 BTC、只算不拦：用户设定；指标阈值是示例值 |
 | 新闻守卫 | 开启（有新闻文件时）：利空拦做多、利好拦做空、交易所级事件（任何交易所）只拦做多 | 示例值（交易所级：用户设定） |
 | 宏观数据守卫 | 开启：快讯确认的 CPI、非农、议息等发布前 120 分钟到后 60 分钟不开新仓 | 示例值 |
 | 官方事件日历 | 关闭（可选） | 用户设定 |
@@ -280,6 +284,34 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 ### 行情
 
 freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）、标记价和资金费。
+
+### 行情状态（v2.35）
+
+`user_data/strategies/fw_regime.py`。框架在策略的 `populate_entry_trend()` 之前给每个交易对的数据框加一列 `regime`：
+
+| 值 | 状态 | 判定（参考标的已收盘日线；阈值都是示例值，未经数据验证） |
+|---|---|---|
+| 1 | 上涨 | 收盘 > EMA50，EMA50 比 5 天前高，ADX(14) ≥ 20 |
+| -1 | 下跌 | 收盘 < EMA50，EMA50 比 5 天前低，ADX(14) ≥ 20 |
+| 0 | 震荡 | 其余情况（趋势不够强，或价格与均线方向不一致） |
+| NaN | 未知 | 日线不够（前 92 天）或取不到参考标的的日线 |
+
+- **参考标的**：加密货币看同计价币的 BTC 永续（全市场方向，用户设定）；归入资产类别的交易对（美股永续）看它自己。
+- **确认**：当天的判定连续 2 天相同才切换状态，避免在均线附近来回跳。
+- **生效时间**：D 日的状态在 D 日日线收盘后才可用（与 freqtrade `merge_informative_pair` 同一规则），没有前视。
+- **默认只算不拦**：策略可以读 `regime` 自己决定怎么用；框架不改任何信号。
+- **可选的方向过滤**（用户设定，默认关闭）：
+
+```json
+"fw_regime": {
+  "gate": true,
+  "allow": {"up": ["long"], "down": ["short"], "range": ["long", "short"]},
+  "unknown": "block"
+}
+```
+
+打开后，不允许的方向的信号在生成时就被清掉（回测与实盘一致）；状态未知时 `block` 不开仓。打开 gate 或改任何阈值（`ema`、`slope_days`、`adx_period`、`adx_min`、`confirm_days`、`crypto_reference`）都改变了交易规则，回测对比时是一次新的研究尝试，要登记。取值无效时启动报错。
+- **数据要求**：策略的 `startup_candle_count` 要 ≥ 93（回测时日线也按这个根数预加载），否则 `regime` 全是未知。
 
 ### 新闻来源
 
