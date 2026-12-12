@@ -19,6 +19,7 @@
 | `s03-analyst`（监控告警） | `roles/s03-analyst.md` | `s03ft-alert` | 不能 |
 | `s03-research`（只由 Pocky 发起） | `roles/s03-research.md` | `s03ft-research` | 能：研究矩阵的单格回测，每格一个子 agent，最多 4 个并行 |
 | `s03-review`（每周复盘） | `roles/s03-review.md` | `s03ft-review` | 能：按日志类别分给最多 4 个子 agent 读 |
+| `s03-selfcheck`（只由 `s03-hermes-check` 发起，v2.47） | `roles/s03-selfcheck.md` | 无 | 能：派 1 个叶子，只回口令 |
 
 技能里写的 `sessions_spawn`（OpenClaw 的派生命令）在 Hermes 里一律用 `delegate_task`。
 

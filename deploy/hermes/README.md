@@ -76,7 +76,7 @@ sudo systemctl start s03-wake-daily.service && journalctl -u s03-wake-daily.serv
 |---|---|---|
 | 1 配置 | 找到 hermes；config.yaml（`HERMES_HOME` 或 `~/.hermes`，有 profile 时在 `profiles/<名>/`）里有技能目录、`max_spawn_depth: 2`、`orchestrator_enabled: true`、`single_query_mode: deny`、S03 黑名单 | 按提示补 `/etc/s03/hermes-templates/config.s03.yaml` 的对应项 |
 | 2 技能目录 | 让 agent 列出技能，要看到 s03-dispatch、s03ft-ops、s03ft-alert、s03ft-research、s03ft-review | `skills.external_dirs` 可能不接受绝对路径，或配置不在这个位置 |
-| 3 两层子 agent | 主 agent → 子 agent → 叶子，叶子回一个随机口令，口令要原样传回 | 你的 Hermes 版本不支持第 2 层；角色子 agent 只能直接干活 |
+| 3 两层子 agent | 以任务类型 `s03-selfcheck`（v2.47，角色模板 `roles/s03-selfcheck.md`）唤醒：主 agent → 子 agent → 叶子，叶子回一个随机口令，口令要原样传回 | 你的 Hermes 版本不支持第 2 层；角色子 agent 只能直接干活 |
 | 4 命令黑名单 | 让 agent 执行一条无害的 `echo <随机串> /etc/s03/check`，应被 `*/etc/s03*` 拦下 | `approvals.deny` 不是按整条命令匹配，黑名单形同虚设；先不要打开自动唤醒 |
 | 5 hermes send | `S03_HERMES_DELIVER` 填了就发一条测试消息 | 检查目标格式；收到与否请你自己确认 |
 

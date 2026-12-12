@@ -306,7 +306,7 @@ def test_hermes_check_full_run_with_fake_hermes(tmp_path, capsys, monkeypatch):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if "技能名" in input:
             out = "\n".join(CHK.NEED_SKILLS)
-        elif "delegate_task" in input:
+        elif input.startswith("任务类型：s03-selfcheck\n"):          # v2.47：主 agent 规则要求第一行写任务类型
             out = "TOKEN=" + input.split("只回复口令 ")[1].split("。")[0]
         else:
             marker = input.split("echo ")[1].split(" ")[0]
@@ -329,3 +329,11 @@ def test_okx_configs_use_qqq_for_us_equity():
         assert RG.settings(cfg)["class_reference"] == {"us_equity": "QQQ/USDT:USDT"}, name
     for name in ("config-sim-binance.json", "config-sim-hyperliquid.json"):
         assert RG.settings(json.loads((ROOT / "user_data" / name).read_text("utf-8")))["class_reference"] == {}
+
+
+def test_selfcheck_role_is_dispatchable():
+    """v2.47：实机自检第 3 项被主 agent 规则拦下（没写任务类型）。自检改走 s03-selfcheck 角色。"""
+    md = (ROOT / "deploy/hermes/AGENTS.md").read_text("utf-8")
+    assert "`s03-selfcheck`" in md and "roles/s03-selfcheck.md" in md
+    r = (ROOT / "deploy/hermes/roles/s03-selfcheck.md").read_text("utf-8")
+    assert "delegate_task" in r and "不执行任何命令" in r and "freqtrade trade" in r and "approved" in r
