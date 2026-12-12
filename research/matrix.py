@@ -417,7 +417,7 @@ def trades_frame(jid: str, trades, records: dict | None = None, risk_params: dic
     import pandas as pd
 
     base, year, variant = parse_job(jid)
-    cols = ["job", "coin", "year", "variant", "entry_time", "time", "R", "pnl", "risk", "risk_source", "is_short", "regime", "asset"]
+    cols = ["job", "coin", "year", "variant", "entry_time", "time", "R", "pnl", "risk", "risk_source", "is_short", "regime", "asset", "vol"]
     if trades is None or len(trades) == 0:
         return pd.DataFrame(columns=cols)
     rows = [_trade_dict(r) for _, r in trades.iterrows()]
@@ -428,7 +428,8 @@ def trades_frame(jid: str, trades, records: dict | None = None, risk_params: dic
                         "pnl": trades["profit_abs"].values, "risk": [rk for rk, _ in risk], "risk_source": [s_ for _, s_ in risk],
                         "is_short": [bool(r.get("is_short")) for r in rows],
                         "regime": [_entry_regime(r.get("enter_tag")) for r in rows],   # v2.36：开仓时的行情状态
-                        "asset": [_entry_regime(r.get("enter_tag"), "a") for r in rows]})   # v2.39：开仓时的单币趋势分桶
+                        "asset": [_entry_regime(r.get("enter_tag"), "a") for r in rows],
+                        "vol": [_entry_regime(r.get("enter_tag"), "v") for r in rows]})   # v2.46：开仓时的波动状态
     return out[cols]
 
 
@@ -441,6 +442,7 @@ def _entry_regime(tag, key: str = "g") -> str:
 
 REGIME_NAMES = {"u": "up", "d": "down", "r": "range", "?": "unknown", "": "unrecorded"}
 ASSET_NAMES = {"l": "leading", "n": "neutral", "g": "lagging", "?": "unknown", "": "unrecorded"}
+VOL_NAMES = {"h": "high_vol", "l": "low_vol", "?": "unknown", "": "unrecorded"}
 
 
 def regime_breakdown(tf, col: str = "regime") -> dict:
@@ -448,8 +450,18 @@ def regime_breakdown(tf, col: str = "regime") -> dict:
     键形如 "up·long"；没有 g= 记录的旧交易归入 "unrecorded"。只描述，不做显著性判断。"""
     if tf is None or len(tf) == 0 or col not in tf:
         return {}
-    names = ASSET_NAMES if col == "asset" else REGIME_NAMES          # v2.39：col = "asset" 按单币趋势分桶拆
     out: dict = {}
+    if col == "vol":                                                  # v2.46：行情 × 波动 × 方向（6 种状态）
+        if "regime" not in tf:
+            return {}
+        for (g, w, short), grp in tf.groupby([tf["regime"].fillna(""), tf["vol"].fillna(""), tf["is_short"].astype(bool)], sort=True):
+            r = grp["R"].dropna().astype(float)
+            out[f"{REGIME_NAMES.get(g, g)}·{VOL_NAMES.get(w, w)}·{'short' if short else 'long'}"] = {
+                "count": int(len(grp)), "sum": round(float(grp["pnl"].sum()), 4),
+                "win_rate": round(float((grp["pnl"] > 0).mean()), 4),
+                "avg_R": round(float(r.mean()), 4) if len(r) else None, "n_R": int(len(r))}
+        return out
+    names = ASSET_NAMES if col == "asset" else REGIME_NAMES          # v2.39：col = "asset" 按单币趋势分桶拆
     for (g, short), grp in tf.groupby([tf[col].fillna(""), tf["is_short"].astype(bool)], sort=True):
         r = grp["R"].dropna().astype(float)
         out[f"{names.get(g, g)}·{'short' if short else 'long'}"] = {
@@ -659,7 +671,8 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                            "risk": [rk for rk, _ in risk], "risk_source": [src for _, src in risk],
                            "is_short": [bool(r.get("is_short")) for r in rows],
                            "regime": [_entry_regime(r.get("enter_tag")) for r in rows],   # v2.38：开仓时的行情状态
-                           "asset": [_entry_regime(r.get("enter_tag"), "a") for r in rows]})   # v2.39：单币趋势分桶
+                           "asset": [_entry_regime(r.get("enter_tag"), "a") for r in rows],
+                        "vol": [_entry_regime(r.get("enter_tag"), "v") for r in rows]})   # v2.46：开仓时的波动状态
         csv = rdir / "trades.csv"
         tf.to_csv(csv, index=False)
         res.update(n_trades=int(len(t)), profit_abs=round(float(t["profit_abs"].sum()), 4) if len(t) else 0.0,
@@ -670,6 +683,7 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                    by_side={("short" if k else "long"): v for k, v in tf.groupby("is_short")["pnl"].agg(["count", "sum"]).round(4)
                             .to_dict("index").items()},
                    by_regime=regime_breakdown(tf), by_asset=regime_breakdown(tf, "asset"),
+                   by_vol=regime_breakdown(tf, "vol"),
                    risk_sources=tf["risk_source"].value_counts().to_dict(), risk_params=req.get("risk_params"),
                    n_r_unknown=int(tf["R"].isna().sum()), result_hash=result_hash(tf),
                    risk_log_sha256=hashlib.sha256(Path(info["risk_log"]).read_bytes()).hexdigest()

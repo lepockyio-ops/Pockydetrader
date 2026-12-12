@@ -240,7 +240,7 @@ else
     echo "      要用你现有的 agent，把这一行改成 S03_HERMES_PROFILE= （留空）。"
   fi
   chmod 0644 "$E/hermes.env"                          # 不含密钥；唤醒单元以 agent 用户读入
-  for b in s03-hermes-wake s03-hermes-alerts; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
+  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
   # 告警队列：监控（s03trader）写，agent 只读
   install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-agent-alerts"
   OC_HOME_REAL="${OC_HOME#"$R"}"

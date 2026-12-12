@@ -68,11 +68,16 @@ sudo systemctl start s03-wake-daily.service && journalctl -u s03-wake-daily.serv
 “一个角色一个子 agent、调度者不动手”让每次运行接触的内容和命令更少，但被提示注入时最坏情况仍和 OpenClaw 版相同（停服务或暂停新开仓，
 不能下单、不能改配置），触发条件更少（模型推断）。
 
-## 尚未核实（按你的 Hermes 版本确认）
+## 实机自检（v2.46）
 
-- `skills.external_dirs` 是否接受绝对路径；你的 config.yaml 是否在 `~/.hermes/`（用了 `HERMES_HOME` 或 `hermes profile use` 时在别处）。
-- `max_spawn_depth: 2` + `orchestrator_enabled: true` 时，第 1 层子 agent 能否按预期派生叶子（文档写法如此，未实测）。
-- `hermes send --to <目标> "<消息>"` 在你配置的平台上的格式。
-- `approvals.deny` 是否按完整命令行匹配；上线前请用 `hermes chat` 手动试一条被禁命令。
+下面 4 件事没法在仓库里测，装好后用运行 Hermes 的那个账号跑一次 `/usr/local/lib/s03/s03-hermes-check`（几分钟，会调用几次模型；`--offline` 只查文件和配置）。每项输出 PASS / FAIL / SKIP / UNKNOWN，最后一行是 JSON，有 FAIL 时退出码 1：
 
-以上没有在真实 Hermes 上运行过；`tests/test_hermes.py` 只检查唤醒脚本、告警队列、配置片段、角色模板和安装布局。
+| 检查 | 怎么查 | FAIL 时 |
+|---|---|---|
+| 1 配置 | 找到 hermes；config.yaml（`HERMES_HOME` 或 `~/.hermes`，有 profile 时在 `profiles/<名>/`）里有技能目录、`max_spawn_depth: 2`、`orchestrator_enabled: true`、`single_query_mode: deny`、S03 黑名单 | 按提示补 `/etc/s03/hermes-templates/config.s03.yaml` 的对应项 |
+| 2 技能目录 | 让 agent 列出技能，要看到 s03-dispatch、s03ft-ops、s03ft-alert、s03ft-research、s03ft-review | `skills.external_dirs` 可能不接受绝对路径，或配置不在这个位置 |
+| 3 两层子 agent | 主 agent → 子 agent → 叶子，叶子回一个随机口令，口令要原样传回 | 你的 Hermes 版本不支持第 2 层；角色子 agent 只能直接干活 |
+| 4 命令黑名单 | 让 agent 执行一条无害的 `echo <随机串> /etc/s03/check`，应被 `*/etc/s03*` 拦下 | `approvals.deny` 不是按整条命令匹配，黑名单形同虚设；先不要打开自动唤醒 |
+| 5 hermes send | `S03_HERMES_DELIVER` 填了就发一条测试消息 | 检查目标格式；收到与否请你自己确认 |
+
+第 4 项拿不到明确结果时记 UNKNOWN，请用 `hermes chat` 手动再试一次。脚本不读密钥、不运行 s03ft 或 freqtrade、不改配置。

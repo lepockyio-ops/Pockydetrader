@@ -146,6 +146,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.43 | 默认 agent 改为 Hermes（用户决定 2026-12-12）：`install.sh` 不带 `--agent` 时装 Hermes，OpenClaw 用 `--agent openclaw`。主 agent 只调度：按任务类型读 `roles/<角色>.md`，用 `delegate_task` 交给一个角色子 agent，自己不执行命令；研究、复盘的角色子 agent 可再派一层叶子（`max_spawn_depth: 2`，最多 4 个并行）。README 开头加“交给 agent 运营”。交易行为不变 |
 | v2.44 | Hermes 版直接用你已经装好的 Hermes agent（用户决定 2026-12-12）：`install.sh` 不再要求专用账号 `hermes`，`--agent-user` 默认是执行 sudo 的账号；不新建 profile，`S03_HERMES_PROFILE` 留空 = 用这个账号当前的 agent；`hermes.env` 写入 hermes 的绝对路径。配置片段只保留 S03 必需项（技能目录、无人值守 deny、S03 黑名单、delegation），不再关掉日常工具。新增 `s03-dispatch` 技能，平时对话里提到 S03 也按调度流程走。账号能 sudo 任意命令时只警告、照常安装。交易行为不变 |
 | v2.45 | 精简（用户决定 2026-12-12）：删除相关性限制 `corr_threshold`（默认关闭，同方向风险由按 β 折算的净敞口 `max_net_exposure_r` 管）；已部署配置里写着 `null` 照常启动，写了数值会拒绝启动并提示删掉。删除根目录的 v2.0 旧手册；OPENCLAW.md、FRAMEWORK.md 不再写“默认空白模板”；手册补 v2.33、v2.34 并按版本排序。交易行为不变 |
+| v2.46 | 全量审核 A8 / A9 / A11 / A12 / A13（用户决定 2026-12-12）：波动状态（参考标的日线 ATR 一年百分位 ≥ 0.7 = 高波动，示例值），入场计划记 `v=`，复盘加 `by_vol`（行情 × 波动 × 方向），`fw_regime.vol.risk_scale` 默认 1.0 不缩放；`fw_regime.class_reference` 可给资产类别指定参考合约（仓库里的 OKX 配置设为美股永续看 QQQ 永续，其他交易所不设）；`fw_regime.notify` 实盘 / dry-run 里状态切换写 `fw_regime_events.jsonl` 并发消息，监控转给 agent；新增 `s03-hermes-check` 在服务器上实机核实 Hermes 的技能目录、两层子 agent、命令黑名单和 `hermes send`；监控 `[auto_pause]` 在 `stop_missing`、`entry_partial_stuck` 出现时直接暂停新开仓。默认设置下开仓、离场、仓位不变（自动暂停打开后只会多停新开仓） |
 
 ## 来源
 
