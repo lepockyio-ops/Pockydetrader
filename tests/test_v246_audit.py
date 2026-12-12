@@ -323,12 +323,15 @@ def test_hermes_check_full_run_with_fake_hermes(tmp_path, capsys, monkeypatch):
 
 
 def test_okx_configs_use_qqq_for_us_equity():
-    """用户决定 2026-12-12：OKX 配置里美股永续的行情状态看 QQQ 永续；Binance、Hyperliquid 先不设。"""
+    """用户决定 2026-12-12：OKX、Binance 配置里美股永续的行情状态看 QQQ 永续（Binance 在 v2.48 加）；Hyperliquid 不设。"""
     for name in ("config-sim-okx.json", "config-test-okx.json", "config-testnet-okx.json"):
         cfg = json.loads((ROOT / "user_data" / name).read_text("utf-8"))
         assert RG.settings(cfg)["class_reference"] == {"us_equity": "QQQ/USDT:USDT"}, name
-    for name in ("config-sim-binance.json", "config-sim-hyperliquid.json"):
-        assert RG.settings(json.loads((ROOT / "user_data" / name).read_text("utf-8")))["class_reference"] == {}
+    for name in ("config-sim-binance.json", "config-testnet-binance.json"):   # v2.48：Binance 也看 QQQ（用户决定 2026-12-12）
+        cfg = json.loads((ROOT / "user_data" / name).read_text("utf-8"))
+        assert RG.settings(cfg)["class_reference"] == {"us_equity": "QQQ/USDT:USDT"}, name
+        assert cfg["fw_asset_classes"]["us_equity"]["auto_tradfi"] is True       # 美股合约按交易所的 TradFi 标记自动归类
+    assert RG.settings(json.loads((ROOT / "user_data" / "config-sim-hyperliquid.json").read_text("utf-8")))["class_reference"] == {}
 
 
 def test_selfcheck_role_is_dispatchable():
@@ -337,3 +340,10 @@ def test_selfcheck_role_is_dispatchable():
     assert "`s03-selfcheck`" in md and "roles/s03-selfcheck.md" in md
     r = (ROOT / "deploy/hermes/roles/s03-selfcheck.md").read_text("utf-8")
     assert "delegate_task" in r and "不执行任何命令" in r and "freqtrade trade" in r and "approved" in r
+
+
+def test_stop_missing_grace_relaxed():
+    """v2.48（用户决定 2026-12-12）：止损缺失等 60 秒才告警（也才触发自动暂停）。"""
+    from alerts_core import AlertConfig
+    assert AlertConfig().stop_missing_grace_s == 60
+    assert load_config(str(ROOT / "monitor" / "monitor.example.toml")).alerts.stop_missing_grace_s == 60
