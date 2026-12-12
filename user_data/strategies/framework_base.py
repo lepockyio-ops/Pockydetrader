@@ -244,10 +244,12 @@ def isolated_leverage(stop_dist: float, max_lev: float, mm: float, fw: dict = FW
 
 PLAN_PREFIX = "fw|"
 RG_CODES = {"up": "u", "down": "d", "range": "r"}
+RV_CODES = {"high": "h", "low": "l"}                                  # v2.46：开仓时的波动状态（v=）
 RA_CODES = {"leading": "l", "neutral": "n", "lagging": "g"}            # v2.39：开仓时的单币趋势分桶（a=）           # v2.36：入场计划里的行情状态（g=）
 
 
-def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None, asset=None, route=None) -> str:
+def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None, asset=None, route=None,
+                vol=None) -> str:
     """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。entry：limit 模式的挂单价（v2.19，可选）；
     mode：这个信号的下单方式（v2.20，auto 模式用，可选）。"""
     sv = f"{float(stop):.10g}" if stop is not None and stop == stop else "nan"
@@ -263,6 +265,8 @@ def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None,
         tag += f"|g={regime}"
     if asset is not None:                                      # v2.39：信号那根 K 线的单币趋势分桶（l / n / g；? = 未知）
         tag += f"|a={asset}"
+    if vol is not None:                                        # v2.46：信号那根 K 线的波动状态（h / l；? = 未知）
+        tag += f"|v={vol}"
     if isinstance(route, str) and route.strip():               # v2.40：策略路由下开这笔的子策略（类名）
         tag += f"|k={route.strip()[:40].replace('|', '').replace('=', '')}"
     return (tag + f"|u={user}")[:255] if user else tag
@@ -292,7 +296,8 @@ def decode_plan(tag) -> dict | None:
         return None
     return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", ""), "entry": entry, "mode": parts.get("m") or None,
             "news": parts.get("n") or None, "regime": {"u": "up", "d": "down", "r": "range"}.get(parts.get("g") or ""),
-            "asset": {"l": "leading", "n": "neutral", "g": "lagging"}.get(parts.get("a") or ""), "route": parts.get("k") or None}
+            "asset": {"l": "leading", "n": "neutral", "g": "lagging"}.get(parts.get("a") or ""), "route": parts.get("k") or None,
+            "vol": {"h": "high", "l": "low"}.get(parts.get("v") or "")}
 
 
 def _utc(s) -> pd.Timestamp:
@@ -650,9 +655,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         df = self._apply_selection(df, (metadata or {}).get("pair"))   # v2.39：选币选股（默认关闭），所有策略都经过这里
         df["_fw_rg"] = df["regime"] if "regime" in df else float("nan")   # v2.36：信号行的状态，随 delay1 一起推迟
         df["_fw_ra"] = df["regime_asset"] if "regime_asset" in df else float("nan")   # v2.39：单币趋势分桶
+        df["_fw_rv"] = df["regime_vol"] if "regime_vol" in df else float("nan")       # v2.46：波动状态
         delay = int(self.fw.get("research_entry_delay_bars") or 0)
         if delay > 0 and self._runmode() in RESEARCH_RUNMODES:
-            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "fw_priority",
+            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "_fw_rv", "fw_priority",
                                 "fw_route")
                     if c in df.columns]
             df[cols] = df[cols].shift(delay)
@@ -684,10 +690,12 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         user = df["enter_tag"][m].fillna("").astype(str) if "enter_tag" in df else pd.Series("", index=df.index[m])
         rgc = [RG_CODES.get(RG.state_name(v), "?") for v in df["_fw_rg"][m]]          # v2.36：开仓时的行情状态
         rac = [RA_CODES.get(RG.asset_name(v), "?") for v in df["_fw_ra"][m]]         # v2.39：开仓时的单币趋势分桶
+        rvc = [RV_CODES.get(RG.vol_name(v), "?") for v in df["_fw_rv"][m]]           # v2.46：开仓时的波动状态
         rte = (df["fw_route"] if "fw_route" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.40：策略路由的子策略
         df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv, ev, md if isinstance(md, str) else None,
-                                              nv if isinstance(nv, str) else None, gv, av, kv if isinstance(kv, str) else None)
-                                  for sv, cv, tv, uv, ev, md, nv, gv, av, kv in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac, rte)]
+                                              nv if isinstance(nv, str) else None, gv, av, kv if isinstance(kv, str) else None, wv)
+                                  for sv, cv, tv, uv, ev, md, nv, gv, av, kv, wv
+                                  in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac, rte, rvc)]
         return df
 
     # ---------------------------------------------------------- 行情状态（v2.35，fw_regime.py）
@@ -695,11 +703,13 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         return RG.settings(getattr(self, "config", None))
 
     def regime_reference(self, pair: str | None) -> str | None:
-        """判断行情状态看哪个交易对：加密货币默认看 BTC（crypto_reference = pair 时看自己）；归入资产类别的（美股永续等）看自己。"""
+        """判断行情状态看哪个交易对：加密货币默认看 BTC（crypto_reference = pair 时看自己）；归入资产类别的（美股永续等）
+        看 class_reference 里给这一类指定的合约（v2.46，例如 QQQ 永续），没指定时看自己。"""
         if not pair:
             return None
-        if self.asset_class(pair):
-            return pair
+        cls = self.asset_class(pair)
+        if cls:
+            return self.regime_settings()["class_reference"].get(cls) or pair
         return self._btc_pair(pair) if self.regime_settings()["crypto_reference"] == "btc" else pair
 
     def _regime_warn(self, key: str, msg: str, *args) -> None:
@@ -735,20 +745,86 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         df = dataframe.copy()
         pair = (metadata or {}).get("pair") or ""
         df["regime"] = float("nan")
+        df["regime_vol"] = float("nan")
         try:
             ref = self.regime_reference(pair)
             reg = self.regime_daily(ref) if ref else None
             if reg is None:
                 self._regime_warn(f"nodata:{ref}", "行情状态：取不到 %s 的日线，regime 为未知", ref)
-                return df
+                return self._add_asset_column(df, pair)
             df["regime"] = RG.align(df["date"], reg, self.timeframe)
             if df["regime"].isna().all():
                 self._regime_warn(f"short:{ref}", "行情状态：%s 的日线不够 %d 根，regime 为未知（startup_candle_count 太小或历史不足）",
                                   ref, RG.warmup_days(self.regime_settings()) + 1)
+            vol = self.regime_vol_daily(ref)                # v2.46（A8）：波动状态，同一个参考标的
+            if vol is not None:
+                df["regime_vol"] = RG.align(df["date"], vol, self.timeframe)
+                if df["regime_vol"].isna().all():
+                    self._regime_warn(f"vshort:{ref}", "波动状态：%s 的日线不够 %d 根，regime_vol 为未知（只影响记录和波动缩放）",
+                                      ref, RG.vol_warmup_days(self.regime_settings()) + 1)
+            self._regime_notify(ref, reg, vol)              # v2.46（A11）：状态切换提醒（只在实盘 / dry-run）
         except Exception:                                   # noqa: BLE001
             logger.exception("行情状态列生成出错（按未知处理）：%s", pair)
             df["regime"] = float("nan")
+            df["regime_vol"] = float("nan")
         return self._add_asset_column(df, pair)
+
+    def regime_vol_daily(self, ref: str) -> DataFrame | None:
+        """v2.46：参考标的的日线波动状态（按最后一根日线缓存）。取不到日线时返回 None。"""
+        st = self.regime_settings()
+        try:
+            daily = self.dp.get_pair_dataframe(ref, "1d")
+        except Exception:                                   # noqa: BLE001
+            daily = None
+        if daily is None or daily.empty or not {"date", "high", "low", "close"} <= set(daily.columns):
+            return None
+        key = (ref, len(daily), str(daily["date"].iloc[-1]), json.dumps(st["vol"], sort_keys=True))
+        cache = getattr(self, "_vol_cache", None)
+        if cache is None:
+            cache = self._vol_cache = {}
+        if key not in cache:
+            for k in [k for k in cache if k[0] == ref]:
+                del cache[k]
+            cache[key] = RG.daily_vol(daily, st)
+        return cache[key]
+
+    def _regime_notify(self, ref: str, reg: DataFrame | None, vol: DataFrame | None) -> None:
+        """v2.46（A11）：参考标的最新一根已收盘日线的状态（方向 + 波动）和上次看到的不同 → 记一条切换事件。
+        只在实盘 / dry-run；启动后第一次看到不算切换；同一个参考标的只记一次（多个交易对共用 BTC 时不重复）。"""
+        st = self.regime_settings()
+        if not st["notify"] or self._runmode() in RESEARCH_RUNMODES or reg is None or reg.empty:
+            return
+        d = RG.state_name(reg["regime"].iloc[-1])
+        w = RG.vol_name(vol["regime"].iloc[-1]) if vol is not None and not vol.empty else None
+        day = str(pd.Timestamp(reg["date"].iloc[-1]).date())
+        last = getattr(self, "_regime_seen", None)
+        if last is None:
+            last = self._regime_seen = {}
+        prev = last.get(ref)
+        last[ref] = (d, w)
+        if prev is None or prev == (d, w) or d is None:
+            return
+        names = {"up": "上涨", "down": "下跌", "range": "震荡", "high": "高波动", "low": "低波动", None: "未知"}
+        slots = st["slots"] or {}
+        slot = slots.get(d) if st["slots"] is not None else None
+        msg = (f"[fw_regime] {ref} 行情状态切换（{day} 日线收盘）：{names[prev[0]]}·{names[prev[1]]} → {names[d]}·{names[w]}"
+               + (f"；开新仓的槽位：{slot or '空置'}" if st["slots"] is not None else ""))
+        logger.info(msg)
+        rec = {"ts": pd.Timestamp.now(tz="UTC").isoformat(), "ref": ref, "day": day, "from": list(prev), "to": [d, w],
+               "slot": slot, "msg": msg}
+        try:
+            udir = (getattr(self, "config", None) or {}).get("user_data_dir")
+            if udir:
+                path = Path(udir) / "logs" / "fw_regime_events.jsonl"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:                                   # noqa: BLE001
+            logger.exception("写状态切换事件失败：%s", ref)
+        try:
+            self.dp.send_msg(msg)
+        except Exception:                                   # noqa: BLE001
+            pass
 
     def regime_asset_daily(self, pair: str) -> DataFrame | None:
         """v2.39：交易对自己的日线趋势分桶（按最后一根日线缓存）。取不到日线时返回 None。"""
@@ -837,7 +913,9 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
 
     def _regime_risk_scale(self, entry_tag) -> float:
         plan = decode_plan(entry_tag)
-        return RG.risk_scale(self.regime_settings(), plan.get("regime") if plan else None)
+        st = self.regime_settings()
+        return (RG.risk_scale(st, plan.get("regime") if plan else None)
+                * RG.vol_risk_scale(st, plan.get("vol") if plan else None))
 
     # ---------------------------------------------------------- 选币与名额（v2.29）
     _signal_reg: dict = {}
@@ -1155,7 +1233,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             fw = dict(self.fw_for(pair))
             ss = self.session_scale(pair, current_time)                                        # v2.30：标的休市时降低
             fw["risk_per_trade"] = (float(fw["risk_per_trade"]) * self.risk_scale(current_time)[0] * ss   # v2.24：弹性风险
-                                    * self._regime_risk_scale(entry_tag))                           # v2.36：按开仓时的行情
+                                    * self._regime_risk_scale(entry_tag))                           # v2.36 / v2.46：按开仓时的行情和波动
             dist = self._sizing_dist(pair, stop_distance(current_rate, stop, short), ss)        # v2.31：休市按跳空下限
             stake = stake_for(self.wallets.get_total_stake_amount(), dist, leverage, fw)
             if min_stake and stake < min_stake:
@@ -1588,7 +1666,11 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         except Exception:
             return []
         btc = {self._btc_pair(p) for p in pairs}            # v2.29：净敞口按 β 折算需要 BTC 日线
-        return [(p, "1d") for p in dict.fromkeys([*pairs, *sorted(btc)])]
+        try:                                                # v2.46（A9）：资产类别的参考合约（例如 QQQ 永续）也要日线
+            refs = {r for p in pairs if (r := self.regime_reference(p))}
+        except Exception:                                   # noqa: BLE001
+            refs = set()
+        return [(p, "1d") for p in dict.fromkeys([*pairs, *sorted(btc), *sorted(refs)])]
 
     def position_class(self, pair: str) -> str:
         """持仓数上限按哪个类别计：资产类别名；没有归类的是 crypto。"""

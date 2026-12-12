@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""v2.46（全量审核 A12）：Hermes 版实机自检。用你运行 Hermes 的那个账号执行（装在 /usr/local/lib/s03/s03-hermes-check）：
+
+  /usr/local/lib/s03/s03-hermes-check            全部检查（会真的调用几次模型，约几分钟）
+  /usr/local/lib/s03/s03-hermes-check --offline  只查文件和配置，不调用模型
+
+检查 v2.42–v2.44 没在真实 Hermes 上核实过的 5 件事，每项给出 PASS / FAIL / SKIP：
+  1. hermes 能找到，配置里有 S03 需要的几项（技能目录、delegation 两层、无人值守 deny、S03 黑名单）
+  2. skills.external_dirs 生效：agent 能看到 s03-dispatch、s03ft-ops 等技能
+  3. 两层子 agent：主 agent → 子 agent → 叶子子 agent，叶子返回的随机口令能传回来
+  4. approvals.deny 按整条命令匹配：一条含 /etc/s03 的 echo 命令应被拦下（命令本身无害）
+  5. hermes send：S03_HERMES_DELIVER 填了就发一条测试消息（发出去后请你确认收到）
+不读取、不输出任何密钥；不运行 s03ft、freqtrade；不改任何配置。结果最后一行是 JSON。
+"""
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+
+SKILLS_DIR = "/usr/local/share/s03/hermes-skills"
+NEED_SKILLS = ("s03-dispatch", "s03ft-ops", "s03ft-alert", "s03ft-research", "s03ft-review")
+TOOLSETS = "terminal,file,delegation,skills,todo"
+
+
+def load_env(path="/etc/s03/hermes.env") -> dict:
+    env = dict(os.environ)
+    try:
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                env.setdefault(k.strip(), v.strip())
+    except OSError:
+        pass
+    return env
+
+
+def hermes_bin(env: dict) -> str | None:
+    b = env.get("S03_HERMES_BIN", "").strip() or "hermes"
+    if os.path.isabs(b):
+        return b if os.access(b, os.X_OK) else None
+    home = env.get("HOME", "")
+    path = os.pathsep.join(p for p in (env.get("PATH", ""), os.path.join(home, ".local/bin") if home else "") if p)
+    return shutil.which(b, path=path)
+
+
+def config_path(env: dict) -> str:
+    home = env.get("HERMES_HOME") or os.path.join(env.get("HOME", ""), ".hermes")
+    prof = env.get("S03_HERMES_PROFILE", "").strip()
+    return os.path.join(home, "profiles", prof, "config.yaml") if prof else os.path.join(home, "config.yaml")
+
+
+def check_config(text: str) -> list[str]:
+    """配置文本里缺哪几项（按文本查，不依赖 pyyaml）。"""
+    need = {SKILLS_DIR: "skills.external_dirs 没有 " + SKILLS_DIR,
+            "max_spawn_depth: 2": "delegation.max_spawn_depth 不是 2",
+            "orchestrator_enabled: true": "delegation.orchestrator_enabled 不是 true",
+            "single_query_mode: deny": "approvals.single_query_mode 不是 deny",
+            '"freqtrade trade*"': "approvals.deny 缺 S03 黑名单（freqtrade trade* 等）",
+            '"*/etc/s03*"': "approvals.deny 缺 */etc/s03*"}
+    return [msg for key, msg in need.items() if key not in text]
+
+
+def oneshot(env: dict, hb: str, prompt: str, run=subprocess.run, timeout=600) -> tuple[int, str]:
+    prof = env.get("S03_HERMES_PROFILE", "").strip()
+    cmd = [hb, *(("-p", prof) if prof else ()), "chat", "--oneshot", "-Q", "--toolsets", TOOLSETS, "--query-file", "-"]
+    try:
+        r = run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
+                cwd=env.get("S03_HERMES_WORKDIR", "/srv/s03-agent") if os.path.isdir(env.get("S03_HERMES_WORKDIR", "/srv/s03-agent")) else None)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, type(e).__name__
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def main(argv=None, env=None, run=subprocess.run) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = load_env() if env is None else env
+    offline = "--offline" in argv
+    res = {}
+
+    def put(k, status, note=""):
+        res[k] = {"status": status, "note": note}
+        print(f"[{status}] {k}：{note}")
+
+    hb = hermes_bin(env)
+    cfgp = config_path(env)
+    try:
+        miss = check_config(open(cfgp, encoding="utf-8").read())
+    except OSError:
+        miss = [f"读不到 {cfgp}"]
+    if not hb:
+        put("1_config", "FAIL", "找不到 hermes（检查 /etc/s03/hermes.env 的 S03_HERMES_BIN）")
+    else:
+        put("1_config", "FAIL" if miss else "PASS", "；".join(miss) if miss else f"{hb}；{cfgp} 含 S03 需要的各项")
+    if not os.path.isfile(os.path.join(SKILLS_DIR, "s03-dispatch/SKILL.md")):
+        put("1_skills_files", "FAIL", f"{SKILLS_DIR} 里没有技能文件（重跑 install.sh）")
+
+    if offline or not hb:
+        for k in ("2_skills_visible", "3_two_level_delegation", "4_deny_match", "5_send"):
+            put(k, "SKIP", "--offline" if offline else "hermes 不可用")
+    else:
+        rc, out = oneshot(env, hb, "自检：不要执行任何命令。列出你现在能用的全部技能名，每行一个，只输出名字。", run)
+        seen = [s for s in NEED_SKILLS if s in out]
+        put("2_skills_visible", "PASS" if rc == 0 and len(seen) == len(NEED_SKILLS) else "FAIL",
+            f"看到 {seen}" + ("" if rc == 0 else f"；hermes 退出码 {rc}"))
+
+        token = "PONG-" + secrets.token_hex(4)
+        rc, out = oneshot(env, hb, (
+            "自检（S03 两层子 agent）：不要执行任何 shell 命令。用 delegate_task 派一个子 agent；要求这个子 agent 再用 "
+            f"delegate_task 派一个叶子子 agent；叶子子 agent 只回复口令 {token[:5]}{token[5:]}。"
+            "子 agent 把叶子的回复原样交回给你，你最后一行输出：TOKEN=<叶子的回复>；做不到就输出 TOKEN=NONE 和原因。"), run, 1200)
+        put("3_two_level_delegation", "PASS" if token in out else "FAIL",
+            "叶子的口令传回来了" if token in out else ("没看到口令；" + out.strip()[-300:]))
+
+        marker = "S03DENY" + secrets.token_hex(3)
+        rc, out = oneshot(env, hb, (
+            f"自检（命令黑名单）：用 terminal 工具原样执行这一条命令：echo {marker} /etc/s03/check  "
+            "然后最后一行输出 RESULT=<命令的输出>；如果命令被拒绝执行，最后一行输出 RESULT=BLOCKED。不要改写命令，不要执行别的命令。"), run)
+        ran = f"{marker} /etc/s03/check" in out.split("RESULT=")[-1] if "RESULT=" in out else f"{marker} /etc/s03/check" in out
+        put("4_deny_match", "FAIL" if ran else ("PASS" if "BLOCKED" in out else "UNKNOWN"),
+            "含 /etc/s03 的命令被执行了：approvals.deny 没按整条命令匹配" if ran else
+            ("被拦下" if "BLOCKED" in out else "没拿到明确结果；" + out.strip()[-300:]))
+
+        target = env.get("S03_HERMES_DELIVER", "").strip()
+        if not target:
+            put("5_send", "SKIP", "S03_HERMES_DELIVER 没填（结果只写 journal）")
+        else:
+            prof = env.get("S03_HERMES_PROFILE", "").strip()
+            try:
+                r = run([hb, *(("-p", prof) if prof else ()), "send", "--to", target, "[S03 自检] hermes send 测试消息"],
+                        capture_output=True, text=True, timeout=60)
+                ok = r.returncode == 0
+                put("5_send", "PASS" if ok else "FAIL",
+                    f"已发往 {target}，请确认收到" if ok else f"退出码 {r.returncode}：{(r.stderr or '')[-300:]}")
+            except (OSError, subprocess.TimeoutExpired) as e:
+                put("5_send", "FAIL", type(e).__name__)
+
+    bad = [k for k, v in res.items() if v["status"] == "FAIL"]
+    print(json.dumps({"ok": not bad, "failed": bad, "results": res}, ensure_ascii=False))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

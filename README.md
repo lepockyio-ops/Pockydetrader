@@ -156,6 +156,9 @@ flowchart TB
 | 入场方式 | `auto`：策略逐个信号选择直接成交 / 挂同侧最优价 / 挂指定价 | 用户设定 |
 | 策略槽位 / 按行情改参数 | 关闭（v2.36，`fw_regime.slots` / `fw_regime.params`） | 用户设定 |
 | 行情状态 | 只算不拦：每根 K 线带 `regime` 列（加密货币看 BTC 日线：EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认）；按状态限制方向的开关 `fw_regime.gate` 关闭 | 参考 BTC、只算不拦：用户设定；指标阈值是示例值 |
+| 波动状态（v2.46） | 只记录：参考标的日线 ATR(14)/收盘 在过去 365 天的百分位 ≥ 0.7 = 高波动，否则低波动；每笔入场计划记 `v=`，复盘按“行情 × 波动 × 方向”拆分。`fw_regime.vol.risk_scale` 默认 1.0（不缩放） | 指标阈值是示例值；不缩放：用户设定 |
+| 状态切换提醒（v2.46） | 开启（`fw_regime.notify`）：实盘 / dry-run 里参考标的的行情或波动变了，写 `user_data/logs/fw_regime_events.jsonl` 并发 freqtrade 消息；监控读这个文件转给 agent | 用户设定 |
+| 关键告警自动暂停（v2.46） | `[auto_pause]`：`stop_missing`、`entry_partial_stuck` 出现时监控直接调 freqtrade 暂停新开仓（不平仓，恢复由你操作）；示例配置打开 | 用户设定 |
 | 新闻守卫 | 开启（有新闻文件时）：利空拦做多、利好拦做空、交易所级事件（任何交易所）只拦做多 | 示例值（交易所级：用户设定） |
 | 宏观数据守卫 | 开启：快讯确认的 CPI、非农、议息等发布前 120 分钟到后 60 分钟不开新仓 | 示例值 |
 | 新闻驱动的实盘下单 | 关闭（实盘只写影子账本；模拟盘可下单） | 用户设定 |
@@ -368,6 +371,9 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、净敞口的 
 | `exit_mode` 与 `luk_exit` | 只能设一处，同时设启动报错 |
 | 复盘 | 每笔交易的入场计划都记 `g=`（不论开关）；按开仓时的“行情 × 方向”拆分：`s03ft metrics`（`by_regime`，笔数、胜率、每笔 R、盈亏）、研究矩阵逐笔表、组合回测结果（`by_regime`，v2.38；R 未知的不计入平均 R，v2.36 以前的交易归入 unrecorded） |
 | 单币趋势（v2.39） | 两级趋势：市场级看上面的 `regime`，单币级 `fw_regime.asset`（日线 收盘 > EMA50 > EMA150 = 领先，反之落后，其余中性；50 / 150 是示例值）。每笔入场计划记 `a=`，复盘按“分桶 × 方向”拆分（`by_asset`）。只记录，不拦信号 |
+| 波动状态（v2.46） | `fw_regime.vol`：`{"atr": 14, "lookback": 365, "high_pct": 0.7, "risk_scale": {"high": 1.0, "low": 1.0}}`（示例值）。参考标的同 `regime`，每根 K 线带 `regime_vol` 列（1 高 / 0 低 / NaN 未知），百分位用中位秩（波动一直不变时约 0.5，不算高）。日线不够 lookback + atr 根时为未知，只影响记录。入场计划记 `v=`（h / l / ?），复盘 `by_vol`（`s03ft metrics`、组合回测结果）。`risk_scale` 在 (0, 1] 之间，按开仓时的波动缩小单笔风险，和 `params` 的 `risk_scale` 相乘。不按波动切换策略 |
+| 资产类别参考（v2.46） | `fw_regime.class_reference`：`{"us_equity": "QQQ/USDT:USDT"}` 时美股永续的行情和波动看 QQQ 永续（OKX `QQQ-USDT-SWAP`），不看个股自己；没写的类别仍看自己，默认 `{}`。仓库里的 OKX 配置（sim / test / testnet）已设成看 QQQ 永续（用户决定 2026-12-12），Binance、Hyperliquid 配置不设；你服务器上的 `/etc/s03/ft-config.json` 要自己加这一项。参考合约的日线框架自动订阅。注意：OKX 的 `SPX-USDT-SWAP` 是 SPX6900 meme 币，不是标普 500 |
+| 状态切换提醒（v2.46） | `fw_regime.notify`（默认 true）：实盘 / dry-run 里参考标的最新已收盘日线的状态（方向或波动）和上次不同，写一行 JSON 到 `user_data/logs/fw_regime_events.jsonl` 并调用 freqtrade 的消息（配了 Telegram 时收到）。启动后第一次不算切换；回测不写。监控 `regime_events_file` 指向这个文件时转给 agent（warning，`regime_change`） |
 | 选股 / 选币（v2.39） | `fw_selection`（原 `luk_selection`）由框架对所有策略统一调用，默认关闭（MartinLukML05 默认打开）；规则和示例值见 `docs/REFERENCE.md`。对比用 `-c examples/configs/fw_selection_on.json` |
 
 回测对比：主配置不变，开启版多叠加一份 `-c examples/configs/regime_params_luk.json`（先改成你登记过的值）。每改一组值都是一次新的研究尝试，要登记。
@@ -641,6 +647,9 @@ Bybit、Bitget、Gate 的模拟盘配置在 v2.41 删除（用户决定 2026-12-
 | `ft_status_stale` / `feed_stale` | freqtrade 状态或行情不再更新 |
 | `news_guard_stale` | 新闻文件停更（周期采集 30 分钟，EQN 2 分钟） |
 | `funding_extreme` / `ref_deviation` | 资金费异常、价格与参考价偏离 |
+| `regime_change` | 行情状态切换（v2.46，读 `regime_events_file`，warning） |
+
+关键告警自动暂停（v2.46，`[auto_pause]`）：`rules` 里的告警（默认 `stop_missing`、`entry_partial_stuck`）出现时，监控自己调用 freqtrade 的 `stopentry` 暂停新开仓，不等 agent；同一类告警 `cooldown_s`（3600 秒）内只调用一次。持仓、交易所端止损、离场照常，恢复只能由你执行 `/start`。告警里会带上“监控已自动暂停新开仓”，日志记 `auto_pause`。
 
 critical 告警总是转给 agent（Hermes 走告警队列 `[agent_spool]`，OpenClaw 走 `[openclaw]`）；其余按每小时上限转发。
 
@@ -677,6 +686,7 @@ sudo editor /etc/s03/hermes.env                                     # S03_HERMES
 sudo editor /etc/s03/monitor.toml                                   # [agent_spool] enabled = true
 sudo systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade      # 首次启动由你执行
 s03ft doctor
+/usr/local/lib/s03/s03-hermes-check                               # v2.46：用运行 Hermes 的账号跑一次实机自检（--offline 只查配置）
 ```
 
 用 OpenClaw：`install.sh --agent openclaw`，再合并 `/etc/s03/openclaw-templates/openclaw.s03.json5`、导入 `exec-approvals.s03.json`（见 `OPENCLAW.md`）。

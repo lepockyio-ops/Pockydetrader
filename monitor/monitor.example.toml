@@ -4,6 +4,8 @@ ws_base = "wss://fstream.binance.com/market/stream"   # 以 Binance 官方公告
 ft_api_url = "http://127.0.0.1:8080"
 require_exchange_stop = true
 journal_path = "monitor/var/alerts.jsonl"
+# v2.46（A11）：框架写的行情状态切换事件；监控读新增的行，转给 agent。服务器上的路径（freqtrade --userdir /var/lib/s03-ft/user_data）：
+regime_events_file = "/var/lib/s03-ft/user_data/logs/fw_regime_events.jsonl"
 
 [alerts]
 # 全部为示例值，需用回测与 dry-run 数据校准
@@ -31,3 +33,10 @@ deliver = true
 enabled = false
 dir = "/var/lib/s03-agent-alerts"
 keep = 200
+
+# v2.46（全量审核 A13）：这些告警出现时监控直接暂停新开仓（freqtrade stopentry），不等 agent。
+# 只停新开仓：持仓、交易所端止损照常；恢复只能由你在服务器上操作。告警类型是用户设定。
+[auto_pause]
+enabled = true                     # 新安装默认打开（全量审核 A13 推荐）；已部署的 /etc/s03/monitor.toml 不会被覆盖
+rules = ["stop_missing", "entry_partial_stuck"]
+cooldown_s = 3600

@@ -57,10 +57,15 @@ def compute(trades: list[dict]) -> dict:
     for t in ordered:
         if "asset" in t:
             by_asset[f"{t['asset']}·{'short' if t.get('is_short') else 'long'}"].append(t)
+    by_vol = defaultdict(list)                                   # v2.46：按开仓时的行情 × 波动（入场计划里的 g= 和 v=）
+    for t in ordered:
+        if "vol" in t:
+            by_vol[f"{t.get('regime', '未记录')}·{t['vol']}·{'short' if t.get('is_short') else 'long'}"].append(t)
     return {"total": stats(ordered), "by_coin": {c: stats(v) for c, v in sorted(by.items())},
             "by_tag": {k: stats(v) for k, v in sorted(by_tag.items())},
             "by_regime": {k: stats(v) for k, v in sorted(by_regime.items())},
             "by_asset": {k: stats(v) for k, v in sorted(by_asset.items())},
+            "by_vol": {k: stats(v) for k, v in sorted(by_vol.items())},
             "evidence": "已核验事实（由日志或交易记录逐笔计算）；n < 30 时任何结论都属证据不足"}
 
 
@@ -80,6 +85,9 @@ def to_markdown(m: dict, title: str) -> str:
     if m.get("by_asset"):
         lines += ["", "| 开仓时单币趋势·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
         lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_asset"].items()]
+    if m.get("by_vol"):
+        lines += ["", "| 开仓时行情·波动·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_vol"].items()]
     t = m["total"]
     if t.get("r_unknown"):
         lines += ["", f"初始风险没有记录 {t['r_unknown']} 笔（净盈亏 {t['r_unknown_pnl']}）：期望值（R）只按有记录的 {t['r_known']} 笔计算，"
@@ -185,6 +193,7 @@ def from_freqtrade(trades: list[dict], init_risk: dict[int, float] | None = None
                     "r_est": round(r_est, 3) if r_est is not None else None, "exit_reason": t.get("exit_reason"),
                     "close_time": t.get("close_date"), "tag": strategy_tag(t.get("enter_tag")),
                     "regime": entry_regime(t.get("enter_tag")), "asset": entry_asset(t.get("enter_tag")),
+                    "vol": entry_vol(t.get("enter_tag")),
                     "is_short": bool(t.get("is_short"))})
     return out
 
@@ -201,6 +210,15 @@ def _plan_field(enter_tag, key: str) -> str | None:
         return None
     head = s.split("|u=", 1)[0]
     return next((p[len(key) + 1:] for p in head.split("|") if p.startswith(key + "=")), None)
+
+
+VOL_NAMES = {"h": "高波动", "l": "低波动", "?": "未知"}
+
+
+def entry_vol(enter_tag) -> str:
+    """入场计划里开仓时的波动状态（v2.46 的 v= 字段）；v2.46 以前的交易记为“未记录”。"""
+    v = _plan_field(enter_tag, "v")
+    return "未记录" if v is None else VOL_NAMES.get(v, "未知")
 
 
 def entry_asset(enter_tag) -> str:

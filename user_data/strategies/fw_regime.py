@@ -44,6 +44,17 @@ v2.39：两级趋势定义（全系统只用这一套）
   - 单币层：regime_asset（交易对自己的日线：收盘 > EMA50 > EMA150 = leading 1；收盘 < EMA50 < EMA150 = lagging -1；
     其余 neutral 0；EMA150 还没有值时 NaN）。参数 "fw_regime": {"asset": {"fast": 50, "slow": 150}}（示例值）。
     入场计划记 a=（l / n / g / ?），复盘按它拆分；选币选股 fw_selection 的 trend 规则用同一个分桶。
+
+v2.46（用户决定 2026-12-12，全量审核 A8 / A9 / A11）
+  - 波动维度（A8）：参考标的日线 ATR(14) ÷ 收盘价，在过去 lookback（365）天里的百分位 ≥ high_pct（0.7）= 高波动，
+    否则低波动（示例值，未经数据验证）。和方向组合成 6 种状态（上涨 / 下跌 / 震荡 × 高 / 低波动）。
+    每根 K 线带 regime_vol 列（1 高 / 0 低 / NaN 未知），入场计划记 v=（h / l / ?），复盘按它拆分。
+    "fw_regime": {"vol": {"atr": 14, "lookback": 365, "high_pct": 0.7, "risk_scale": {"high": 1.0, "low": 1.0}}}
+    risk_scale 按开仓时的波动缩小单笔风险，只能在 (0, 1] 之间（用户设定；默认 1.0 = 不缩放，不改变交易行为）。
+  - 按资产类别指定参考标的（A9）："class_reference": {"us_equity": "QQQ/USDT:USDT"}：这一类的行情状态和波动看这个合约，
+    不看个股自己。没写的类别仍看自己。参考合约的日线由框架固定订阅。
+  - 状态切换提醒（A11）："notify": true（默认）：实盘 / dry-run 里参考标的的状态（方向或波动）变了，
+    写一行到 user_data/logs/fw_regime_events.jsonl（监控读它转给 agent），同时 freqtrade 发一条消息（配置了 Telegram 时收到）。
 """
 from __future__ import annotations
 
@@ -73,7 +84,12 @@ DEFAULTS = {
     # 收盘 < EMA fast < EMA slow = lagging（-1），其余 neutral（0）。来自 ML05（Martin Luk 的 Leading / Lagging 名单）；示例值。
     # 每根 K 线带 regime_asset 列，入场计划记 a=；选币选股（fw_selection）的 trend 规则也用它。
     "asset": {"fast": 50, "slow": 150},
+    # v2.46：波动维度（A8）、按资产类别的参考标的（A9）、状态切换提醒（A11），见文件开头
+    "vol": {"atr": 14, "lookback": 365, "high_pct": 0.7, "risk_scale": {"high": 1.0, "low": 1.0}},
+    "class_reference": {},
+    "notify": True,
 }
+VOL_NAMES = {1: "high", 0: "low"}
 ASSET_NAMES = {1: "leading", 0: "neutral", -1: "lagging"}
 STATES = ("up", "down", "range")
 PARAM_STATES = ("up", "down")          # 用户设定（2026-12-11）：震荡不调参数，只由槽位决定开不开新仓
@@ -133,6 +149,29 @@ def settings(config: dict | None) -> dict:
     if a["fast"] >= a["slow"] or a["slow"] > 400:
         raise ValueError("fw_regime.asset.fast 必须小于 slow，slow ≤ 400")
     st["asset"] = a
+    v = st["vol"]
+    if not isinstance(v, dict) or set(v) - set(DEFAULTS["vol"]):
+        raise ValueError("fw_regime.vol 只能含 atr / lookback / high_pct / risk_scale")
+    v = {**DEFAULTS["vol"], **v}
+    _pos_int(v["atr"], "vol.atr", 2)
+    _pos_int(v["lookback"], "vol.lookback", 20)
+    hp = v["high_pct"]
+    if isinstance(hp, bool) or not isinstance(hp, (int, float)) or not 0 < hp < 1:
+        raise ValueError("fw_regime.vol.high_pct 必须在 (0, 1) 之间")
+    rs = v["risk_scale"]
+    if not isinstance(rs, dict) or set(rs) - set(VOL_NAMES.values()):
+        raise ValueError("fw_regime.vol.risk_scale 只能含 high / low")
+    rs = {**DEFAULTS["vol"]["risk_scale"], **rs}
+    for k, x in rs.items():
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 < x <= 1:
+            raise ValueError(f"fw_regime.vol.risk_scale.{k} 必须在 (0, 1] 之间（只能减仓，用户设定）")
+    v["risk_scale"] = {k: float(x) for k, x in rs.items()}
+    st["vol"] = v
+    cr = st["class_reference"]
+    if not isinstance(cr, dict) or any(not isinstance(k, str) or not isinstance(x, str) or "/" not in x for k, x in cr.items()):
+        raise ValueError("fw_regime.class_reference 必须是 {资产类别: 交易对}，例如 {\"us_equity\": \"QQQ/USDT:USDT\"}")
+    if not isinstance(st["notify"], bool):
+        raise ValueError("fw_regime.notify 必须是 true / false")
     return st
 
 
@@ -288,6 +327,42 @@ def daily_asset(daily: pd.DataFrame, st: dict) -> pd.DataFrame:
     d = daily[["date", "close"]].reset_index(drop=True).copy()
     d["regime"] = asset_bucket(d["close"], st["asset"]["fast"], st["asset"]["slow"])
     return d
+
+
+def vol_state(daily: pd.DataFrame, st: dict) -> pd.Series:
+    """v2.46（A8）：每根日线收盘时的波动状态（1 高 / 0 低 / NaN 历史不够）。ATR% 在过去 lookback 天（含当天）里的百分位（中位秩）
+    ≥ high_pct 为高波动。只用当天及以前的数据。"""
+    v = st["vol"]
+    h, lo, c = daily["high"].astype(float), daily["low"].astype(float), daily["close"].astype(float)
+    tr = pd.concat([h - lo, (h - c.shift()).abs(), (lo - c.shift()).abs()], axis=1).max(axis=1)
+    atr_pct = tr.ewm(alpha=1.0 / v["atr"], adjust=False, min_periods=v["atr"]).mean() / c
+    n = int(v["lookback"])
+    pct = atr_pct.rolling(n, min_periods=n).apply(lambda w: float(((w < w[-1]).sum() + 0.5 * (w == w[-1]).sum()) / len(w)),
+                                                  raw=True)          # 中位秩：一直不变的波动 ≈ 0.5，不算高
+    out = pd.Series(np.where(pct >= v["high_pct"], 1.0, 0.0), index=daily.index)
+    return out.where(pct.notna())
+
+
+def daily_vol(daily: pd.DataFrame, st: dict) -> pd.DataFrame:
+    """参考标的日线 → 每天收盘后的波动状态（列名 regime，方便直接用 align 对齐）。"""
+    d = daily[["date", "high", "low", "close"]].reset_index(drop=True).copy()
+    d["regime"] = vol_state(d, st)
+    return d
+
+
+def vol_name(v) -> str | None:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return None
+    return VOL_NAMES.get(int(v))
+
+
+def vol_risk_scale(st: dict, name: str | None) -> float:
+    """开仓时的波动对应的单笔风险系数（v2.46）；未知或没记录时 1.0。"""
+    return st["vol"]["risk_scale"].get(name, 1.0) if name else 1.0
+
+
+def vol_warmup_days(st: dict) -> int:
+    return int(st["vol"]["lookback"] + st["vol"]["atr"])
 
 
 def asset_name(v) -> str | None:

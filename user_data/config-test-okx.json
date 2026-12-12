@@ -26,6 +26,7 @@
     "margin_mode": "isolated",
     "fw_trade_direction": "both",
     "fw_pair_directions": {},
+    "fw_regime": {"class_reference": {"us_equity": "QQQ/USDT:USDT"}},
     "fw_asset_classes": {
         "us_equity": {
             "pairs": [],

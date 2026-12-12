@@ -155,6 +155,7 @@ def metrics_info(inbox: Path = INBOX) -> dict:
     return {"ok": "error" not in m, "total": m.get("total"), "by_coin": m.get("by_coin"),
             "by_regime": m.get("by_regime"),                    # v2.38：开仓时行情 × 方向（monitor/review_metrics.py）
             "by_asset": m.get("by_asset"),                      # v2.39：开仓时单币趋势分桶 × 方向
+            "by_vol": m.get("by_vol"),                          # v2.46：开仓时行情 × 波动 × 方向
             "age_hours": round((time.time() - p.stat().st_mtime) / 3600, 1)}
 
 

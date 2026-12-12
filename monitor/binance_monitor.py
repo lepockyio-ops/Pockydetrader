@@ -33,6 +33,15 @@ OKX = "https://www.okx.com/api/v5/market/ticker"
 
 
 @dataclass(frozen=True)
+class AutoPauseConfig:
+    """v2.46（全量审核 A13）：这些告警出现时，监控自己调用 freqtrade 的 stopentry 暂停新开仓，不等 agent。
+    只停新开仓：持仓、交易所端止损、框架的离场保护照常；恢复只能由你在服务器上操作。告警类型由你设定。"""
+    enabled: bool = False
+    rules: tuple[str, ...] = ("stop_missing", "entry_partial_stuck")
+    cooldown_s: int = 3600                     # 同一类告警一小时内只暂停一次（stopentry 本身可以重复调用）
+
+
+@dataclass(frozen=True)
 class MonitorConfig:
     pairs: tuple[str, ...] = ("BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "BNB/USDT:USDT", "HYPE/USDT:USDT")
     ws_base: str = "wss://fstream.binance.com/market/stream"   # Binance 2026 年起的新路径；以官方公告为准
@@ -48,6 +57,8 @@ class MonitorConfig:
     alerts: AlertConfig = field(default_factory=AlertConfig)
     openclaw: OpenClawConfig = field(default_factory=lambda: OpenClawConfig(venue="Binance USDⓈ-M"))
     agent_spool: SpoolConfig = field(default_factory=SpoolConfig)    # v2.42：Hermes 版用文件队列，与 openclaw 二选一
+    auto_pause: AutoPauseConfig = field(default_factory=AutoPauseConfig)   # v2.46（A13）：关键告警直接暂停新开仓
+    regime_events_file: str = ""              # v2.46（A11）：框架写的行情状态切换事件（user_data/logs/fw_regime_events.jsonl）；空 = 不读
 
 
 def load_config(path: str | None) -> MonitorConfig:
@@ -59,7 +70,8 @@ def load_config(path: str | None) -> MonitorConfig:
     base = tup({k: v for k, v in raw.items() if not isinstance(v, dict)})
     return MonitorConfig(**base, alerts=AlertConfig(**tup(raw.get("alerts"))),
                          openclaw=OpenClawConfig(**{"venue": "Binance USDⓈ-M", **tup(raw.get("openclaw"))}),
-                         agent_spool=SpoolConfig(**{"venue": "Binance USDⓈ-M", **tup(raw.get("agent_spool"))}))
+                         agent_spool=SpoolConfig(**{"venue": "Binance USDⓈ-M", **tup(raw.get("agent_spool"))}),
+                         auto_pause=AutoPauseConfig(**tup(raw.get("auto_pause"))))
 
 
 def _num(x):
@@ -174,8 +186,30 @@ class BinanceMonitor:
         self.ws = None
 
     # ------------------------------------------------------------------ 告警出口
+    def auto_pause(self, a: Alert) -> bool:
+        """v2.46（A13）：告警类型在 [auto_pause] rules 里 → 调 freqtrade stopentry 暂停新开仓。返回是否已暂停。
+        同一类告警 cooldown_s 内只调用一次；调用失败写日志，不影响告警本身。"""
+        ap = self.cfg.auto_pause
+        if not ap.enabled or a.rule not in ap.rules:
+            return False
+        last = getattr(self, "_auto_pause_ts", None)
+        if last is None:
+            last = self._auto_pause_ts = {}
+        if a.ts - last.get(a.rule, -1e18) < ap.cooldown_s:
+            return False
+        last[a.rule] = a.ts
+        try:
+            self.ft.stopentry()
+        except Exception as e:                                        # noqa: BLE001
+            self.journal.write("auto_pause_error", rule=a.rule, coin=a.coin, error=type(e).__name__)
+            return False
+        self.journal.write("auto_pause", rule=a.rule, coin=a.coin, detail=a.detail)
+        return True
+
     def handle(self, alerts) -> None:
         for a in alerts:
+            if self.auto_pause(a):
+                a.context["auto_paused"] = "监控已自动暂停新开仓（[auto_pause]）；持仓与止损照常，恢复需你手动操作"
             to_llm = self.engine.allow_llm(a)
             self.journal.write("alert", **a.to_dict(), to_openclaw=to_llm and self.to_agent)
             if to_llm:
@@ -211,6 +245,8 @@ class BinanceMonitor:
         a = Alert(coin, f"ft_{typ}" + (f"_{reason}" if reason else ""), sev, value, None, time.time(), detail,
                   {k: d.get(k) for k in ("pair", "exit_reason", "profit_amount", "close_rate", "open_rate")})
         with self.lock:
+            if self.auto_pause(a):
+                a.context["auto_paused"] = "监控已自动暂停新开仓（[auto_pause]）；持仓与止损照常，恢复需你手动操作"
             to_llm = sev != SEV_INFO and self.engine.allow_llm(a)
             self.journal.write("alert", **a.to_dict(), to_openclaw=to_llm and self.to_agent)
             if to_llm:
@@ -243,6 +279,35 @@ class BinanceMonitor:
 
         srv = ThreadingHTTPServer(("127.0.0.1", self.cfg.webhook_port), H)
         threading.Thread(target=srv.serve_forever, name="ft-webhook", daemon=True).start()
+
+    def read_regime_events(self) -> list[Alert]:
+        """v2.46（A11）：读框架写的行情状态切换事件（只读新增的行），每条变成一条 warning 告警（regime_change），
+        写日志并转给 agent。第一次读时跳过已有内容（只提醒监控启动后的切换）。"""
+        p = Path(self.cfg.regime_events_file)
+        if not p.exists():
+            return []
+        size = p.stat().st_size
+        pos = getattr(self, "_regime_pos", None)
+        if pos is None or size < pos:                                 # 第一次读，或文件被轮转
+            self._regime_pos = size if pos is None else 0
+            if pos is None:
+                return []
+        out = []
+        with p.open("rb") as f:
+            f.seek(self._regime_pos)
+            data = f.read()
+        done = data.rfind(b"\n") + 1                                  # 只读完整的行；写到一半的留到下次
+        self._regime_pos += done
+        for line in data[:done].splitlines():
+            try:
+                d = json.loads(line.decode("utf-8"))
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            out.append(Alert(str(d.get("ref", "SYSTEM")).split("/")[0], "regime_change", SEV_WARN, None, None, time.time(),
+                             str(d.get("msg", ""))[:300], {k: d.get(k) for k in ("ref", "day", "from", "to", "slot")}))
+        return out
 
     # ------------------------------------------------------------------ 消息解析（便于测试）
     def on_message(self, raw: str) -> None:
@@ -366,6 +431,8 @@ class BinanceMonitor:
                                 mt = os.path.getmtime(f) if os.path.exists(f) else None
                                 self.handle(self.engine.check_news_guard(f, mt, now, lim, lab))
                     self.handle(self.engine.check_feed(self.coins, now))
+                    if self.cfg.regime_events_file:
+                        self.handle(self.read_regime_events())
                 if now - last_ref >= self.cfg.ref_every_s:
                     last_ref = now
                     for c in self.coins:
