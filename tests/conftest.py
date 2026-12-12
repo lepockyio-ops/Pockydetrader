@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "user_data" / "strategies"))
-TEST_LIMITS = {"risk_per_trade": 0.005, "max_open_risk": 0.015, "corr_threshold": 0.8, "max_hold_days": 30,
+TEST_LIMITS = {"risk_per_trade": 0.005, "max_open_risk": 0.015, "max_hold_days": 30,
                "max_positions": {"crypto": None, "us_equity": None},       # 原有护栏测试不受持仓数上限与净敞口影响
                "max_net_exposure_r": None}
 LIMITS_FILE = ROOT / "tests" / "limits-test.json"

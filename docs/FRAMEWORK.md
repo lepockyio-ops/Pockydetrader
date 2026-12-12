@@ -15,16 +15,16 @@
 | 选股 / 选币（v2.39，`fw_selection.py`，默认关闭）：信号之后统一按流动性、单币趋势、强势日、延伸、止损上限、广度过滤，并写 `fw_priority`；单币趋势分桶 `regime_asset` 列（1 领先 / 0 中性 / -1 落后，`fw_regime.asset`），入场计划记 `a=` | 可选：覆盖 `selection_settings()` 改本策略的默认开关（MartinLukML05 默认打开）；不要自己调用 `_apply_selection` |
 | 入场前检查：新闻守卫（含宏观发布窗口，v2.25）、总在险风险、相关性；检查本身出错一律拒绝 | 可选 `take_profit_legs()`：分批止盈（R 倍数、比例、标签） |
 | 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却） | 可选 `strategy_exit()`、`populate_exit_trend()`：离场 |
-| 监控告警、复盘指标、研究矩阵、`s03ft` 命令、OpenClaw 运维、一键部署 | 可选 `framework_params`：覆盖框架默认值 |
+| 监控告警、复盘指标、研究矩阵、`s03ft` 命令、agent 运维（默认 Hermes，可选 OpenClaw）、一键部署 | 可选 `framework_params`：覆盖框架默认值 |
 
 ## 接入策略
 
 1. 按 `docs/STRATEGY_TEMPLATE.md` 写好规格。
-2. 修改 `user_data/strategies/MyStrategy.py`（删掉 `is_template = True`），或另建文件并把 `user_data/config.json`（部署后为 `/etc/s03/ft-config.json`）的 `"strategy"` 改成你的类名。
+2. 另建策略文件（可以从空白模板 `user_data/strategies/MyStrategy.py` 复制，删掉 `is_template = True`），并把 `user_data/config.json`（部署后为 `/etc/s03/ft-config.json`）的 `"strategy"` 改成你的类名。
 3. `pytest -q`；`s03ft research plan --idea <id> / run / aggregate`（研究矩阵）；`s03ft research g0`（偏差检查）。
 4. 按 G1–G9 逐级上线；`s03ft doctor` 会检查是否仍在用空白模板。
 
-默认策略是空白模板 `MyStrategy`：freqtrade、监控、告警、复盘、OpenClaw 都能运行，但不会产生任何入场；
+默认策略是 `MartinLukPullback`（v2.23 起；未通过研究判定，dry_run 默认开启）。`MyStrategy` 是空白模板，选它时整套流程都能运行但不会产生任何入场，
 `s03ft daily` 的 problems 会提示“仍在使用空白策略模板”。示例 `examples/strategies/SmaCrossExample.py` 只用于验证框架能跑通。
 
 ## 研究前端（v2.2：找想法 → 筛因子 → 回测 → 统计检验）
@@ -109,10 +109,10 @@ Deflated Sharpe、PBO）。（v2.41 删除 Vibe-Trading 接入，移植的统计
   < 配置 `fw_risk_scaling`。`risk_scale(now)` 用已平仓交易（数据库，重启不丢；可按 `lookback_days` 只看近期）算已实现回撤，按 `tiers`
   得到系数；`custom_stake_amount` 的单笔风险与 `_confirm_entry` 的总在险上限都乘这个系数。不含持仓浮亏（浮亏由止损与总在险约束）。
   成交后写 custom data `fw_risk_scale`。回测里同样生效。
-- **风险限制（v2.23）**：`risk_per_trade`、`max_open_risk`、`corr_threshold`、`max_hold_days` 在 `FW_DEFAULTS` 里是 None。
+- **风险限制（v2.23）**：`risk_per_trade`、`max_open_risk`、`max_hold_days` 在 `FW_DEFAULTS` 里是 None（v2.45 删除 `corr_threshold`：配置里写着 `null` 忽略，写了数值拒绝启动）。
   参数优先级：`FW_DEFAULTS` < 策略 `framework_params` < 配置 `fw_limits`（`config_limits()`）< 研究方案覆盖。
   `limits_problems()`：前两项必填（0 到 1 之间，总在险 ≥ 单笔），`bot_start` 不通过就报错（空白模板除外），`_confirm_entry` 也会拒绝；
-  `stake_for` 没有单笔风险时抛错（定仓返回 0）。`corr_threshold` 为 None 时 `_corr_ok` 直接通过；`max_hold_days` 为 None 时不按时长离场。
+  `stake_for` 没有单笔风险时抛错（定仓返回 0）。`max_hold_days` 为 None 时不按时长离场。
   资产类别的 `params` 在框架值为 None 时直接生效（视为更严格）。配置的 `max_open_trades = -1` 时 freqtrade 要求 `stake_amount` 是数字，
   框架按风险定仓、不使用它。测试用 `tests/conftest.py` 注入 v2.22 以前的示例值（`TEST_LIMITS`），`@pytest.mark.real_defaults` 测真实状态。
 - **新闻辅助交易（v2.22，`fw_news.py`；采集在 `fwresearch/news_events.py`、`fwresearch/eqn.py`）**：

@@ -3,7 +3,6 @@
     "_说明": "只用于测试：v2.22 以前的示例值",
     "risk_per_trade": 0.005,
     "max_open_risk": 0.015,
-    "corr_threshold": 0.8,
     "max_hold_days": 30
   }
 }

@@ -8,7 +8,7 @@
 |---|---|
 | **信息层** | 取行情；把新闻（EQN 实时、Odaily 每 5 分钟）分类成币种事件、交易所事件和宏观数据发布；判断行情状态（上涨 / 下跌 / 震荡，v2.35） |
 | **策略层** | 策略类根据行情和新闻给出入场信号、止损价和离场规则 |
-| **风控层** | 逐项检查后按风险定仓、选杠杆：方向、新闻与宏观守卫、美股时段、止损距离、按类别的持仓数（名额按信号优先级分配）、同方向净敞口上限、总在险风险、相关性、总开关 |
+| **风控层** | 逐项检查后按风险定仓、选杠杆：方向、新闻与宏观守卫、美股时段、止损距离、按类别的持仓数（名额按信号优先级分配）、同方向净敞口上限、总在险风险、总开关 |
 | **交易层** | freqtrade 下单、挂交易所端止损单、处理部分成交，连接回测、模拟盘、官方模拟盘或实盘 |
 | **监控与运维层** | 独立监控告警、记录每笔交易的版本与执行质量、对账，由你或 agent（默认 Hermes）通过 `s03ft` 运维 |
 
@@ -113,7 +113,7 @@ flowchart TB
 
 | 层 | 做什么 | 主要代码 |
 |---|---|---|
-| **信息层** | 取行情；采集新闻并分类成事件（谁出事、利空还是利好、宏观数据何时发布），写进事件文件；按日线判断行情状态 | freqtrade 数据接口；`user_data/strategies/fw_regime.py`；`fwresearch/eqn.py`、`fwresearch/blockbeats.py`、`fwresearch/odaily.py`、`fwresearch/news_events.py` |
+| **信息层** | 取行情；采集新闻并分类成事件（谁出事、利空还是利好、宏观数据何时发布），写进事件文件；按日线判断行情状态 | freqtrade 数据接口；`user_data/strategies/fw_regime.py`；`fwresearch/eqn.py`、`fwresearch/odaily.py`、`fwresearch/news_rules.py`、`fwresearch/news_events.py` |
 | **策略层** | 根据行情和新闻数据给出信号；每个信号带上止损价、最差入场价、下单方式；决定离场 | `user_data/strategies/MartinLukPullback.py`（默认）、`MyStrategy.py`（空白模板）、`examples/strategies/` |
 | **风控层** | 把信号变成“入场计划”随订单保存；下单前逐项检查；按风险定仓、选杠杆；成交后绑定止损 | `user_data/strategies/framework_base.py` 及 `fw_*.py` |
 | **交易层** | freqtrade 下单、挂交易所端止损单、处理部分成交与撤单；连接回测、本机模拟、官方模拟盘或实盘 | freqtrade；`fw_entry.py`、`fw_venue.py`；`user_data/config*.json` |
@@ -124,7 +124,7 @@ flowchart TB
 1. 新 K 线收盘，或新闻事件到达（事件到达时不等下一根 K 线，约 5 秒内重新评估相关交易对）。
 2. 策略在信号行写 `enter_long` / `enter_short`、`fw_stop`（绝对止损价），可选 `fw_entry_cap`、`fw_entry_price`、`fw_entry_mode`。
 3. 风控层把这些写进 `enter_tag`（入场计划），随订单存进数据库；之后的定仓、杠杆、检查、止损都只读这份计划，重启也不丢。
-4. 下单前检查：方向 → 总开关 → 新闻与宏观守卫 → 资产类别时段 → 止损护栏 → 持仓数与名额 → 同方向净敞口 → 总在险风险 → 相关性。任何一项出错都拒绝入场。
+4. 下单前检查：方向 → 总开关 → 新闻与宏观守卫 → 资产类别时段 → 止损护栏 → 持仓数与名额 → 同方向净敞口 → 总在险风险。任何一项出错都拒绝入场。
 5. 按单笔风险（乘以弹性风险系数）定仓，按交易所的维持保证金分档选择满足“强平距离 ≥ 3 倍止损距离”的逐仓杠杆；下单价按最小价格单位取整到安全一侧。
 6. 成交后按成交价复核止损并挂交易所端止损单；止损单缺失超过 60 秒就市价离场。
 7. 离场：止损、策略离场规则（MartinLukPullback 是 3R 目标）、可选的最长持仓或总开关。
@@ -150,7 +150,7 @@ flowchart TB
 | 最大同时持仓数 | 加密货币 5 笔、美股永续 5 笔（含挂单；`fw_limits.max_positions`）；freqtrade 自己的上限保持不限 | 用户设定 |
 | 同方向净敞口 | 加密货币按对 BTC 的 β 折算，同方向合计 ≤ 3 笔单笔风险（`fw_limits.max_net_exposure_r`） | 示例值 |
 | 名额分配 | 同一时刻信号多于剩余名额时，按策略优先级（`fw_priority`）→ 当时 24 小时成交额分配，回测与实盘一致 | — |
-| 相关性限制 / 最长持仓 | 关闭 | 用户设定 |
+| 最长持仓 | 关闭 | 用户设定 |
 | 止损距离 | 0.8%–3%；交易所端止损单 | 示例值 |
 | 杠杆 | 自动选择：强平距离 ≥ 3 倍止损距离；MartinLukPullback 上限 50 倍。单笔名义价值 ≤ 1 倍权益，多笔合计不设上限 | 示例值；合计不设上限为用户设定 |
 | 入场方式 | `auto`：策略逐个信号选择直接成交 / 挂同侧最优价 / 挂指定价 | 用户设定 |
@@ -240,7 +240,6 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | 弹性风险 `fw_risk_scaling` | 配置，或策略 `risk_scaling` | 框架关闭；MartinLukPullback 开启，最大回撤 15% | 回撤越深风险越小，收复后恢复 | `max_dd_pct` 由你定；`tiers` 可覆盖；`enabled: false` 关闭 |
 | 最大同时持仓数 `max_positions` | 配置 `fw_limits`，或策略 `framework_params` | 加密货币 5、美股永续 5 | 每个资产类别最多同时持有几笔（含挂着的入场单）；交易对没有归入资产类别时算加密货币 | 例：`{"crypto": 8, "us_equity": 3}`；只写一类时另一类沿用默认；某一类写 `null` 表示不限 |
 | 同方向净敞口 `max_net_exposure_r` | 配置 `fw_limits`，或策略 `framework_params` | 3.0 | 加密货币持仓按对 BTC 的 β（30 日日收益）折算，同方向合计风险最多相当于几笔单笔风险；新单只有在让净敞口超过上限并且变大时才被拒绝，对冲方向不受限；美股永续不计入 | 越小越分散、开仓越少；`null` 关闭 |
-| 相关性限制 `corr_threshold` | 配置 `fw_limits` | 关闭 | 与已有持仓 30 日相关系数超过它就拒绝 | 开启后重新回测 |
 | 最长持仓 `max_hold_days` | 配置 `fw_limits` | 关闭 | 超过天数强制离场 | 不短于回测里的最长持仓 |
 | 单笔最大杠杆 `max_position_leverage` | 策略 `framework_params` | 30（MartinLukPullback 50） | 逐仓保证金杠杆上限；只影响保证金和强平价 | 越低强平越远、占用保证金越多 |
 | 强平距离倍数 `liq_to_stop_multiple` | 策略 `framework_params` | 3.0 | 强平价离入场价至少是止损距离的几倍 | 越大越安全、杠杆越低 |
@@ -254,7 +253,7 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 **方式一：自己填。** 在配置里写（`null` = 关闭或沿用策略默认）：
 
 ```json
-"fw_limits": {"risk_per_trade": 0.004, "max_open_risk": 0.02, "corr_threshold": null, "max_hold_days": null,
+"fw_limits": {"risk_per_trade": 0.004, "max_open_risk": 0.02, "max_hold_days": null,
               "max_positions": {"crypto": 5, "us_equity": 5}},
 "fw_risk_scaling": {"enabled": true, "max_dd_pct": 15}
 ```
@@ -310,7 +309,7 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 
 ### 行情
 
-freqtrade 按策略周期取 K 线，另取日线（趋势过滤、相关性）、标记价和资金费。
+freqtrade 按策略周期取 K 线，另取日线（趋势过滤、净敞口的 β）、标记价和资金费。
 
 ### 行情状态（v2.35）
 
@@ -493,7 +492,6 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
 | 持仓数上限与名额 | 同一资产类别（加密货币 / 美股永续）已有持仓和挂单达到上限时拒绝。同一根 K 线上同类信号多于剩余名额时，名额按（策略优先级 `fw_priority`，当时 24 小时成交额，交易对名）从高到低分配，排在后面的拒绝。回测与实盘同一规则，与交易对的处理顺序无关；排在前面的信号如果被其他检查拒绝，这根 K 线的名额就空着 |
 | 同方向净敞口 | 加密货币：Σ 方向 × β × 风险 ÷ 单笔风险金额 超过 `max_net_exposure_r` 且比原来更大时拒绝 |
 | 总在险风险 | 已有持仓与挂单的止损风险 + 新单 ≤ 权益 × 总在险风险 × 弹性系数 |
-| 相关性 | 开启时，与已有持仓 30 日相关系数超过阈值拒绝（反方向强负相关也拒绝）。回测里只用当时已收盘的日线 |
 
 **定仓与杠杆**：
 - 名义价值 = 权益 × 单笔风险 × 弹性系数 ÷（止损距离 + 往返成本 + 资金费预留），且 ≤ 1 倍权益；

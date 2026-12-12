@@ -1,15 +1,15 @@
-# 交给 OpenClaw 直接执行：落地指南（Pockydetrader 模板版 v2.2 · 策略留空）
+# 交给 OpenClaw 直接执行：落地指南（Pockydetrader · OpenClaw 版）
 
 这个仓库是一套可直接部署、由 OpenClaw agent 操作的库。原则：**agent 通过一个命令 `s03ft` 操作一切；交易决策只由 freqtrade 里你接入的策略完成；上线、恢复、改参数只由你操作。**
 
-> 默认策略是空白模板 `MyStrategy`：整套流程可以部署和运行，但不会产生任何入场。接入策略见 `docs/STRATEGY_TEMPLATE.md` 与 README。
+> 默认策略是 `MartinLukPullback`（未通过研究判定，`dry_run` 默认开启）。`MyStrategy` 是空白模板，选它时不会产生任何入场。接入自己的策略见 `docs/STRATEGY_TEMPLATE.md` 与 README。
 
 ## 组成
 
 | 部分 | 位置 | 作用 |
 | --- | --- | --- |
 | 命令行库 `s03ft` | `s03ft/`、`pyproject.toml` | agent 唯一使用的命令：自检、状态、每日例行、启停服务、日志、暂停新开仓、研究矩阵、复盘指标、测试；输出 JSON |
-| 策略 | `user_data/strategies/framework_base.py`、`MyStrategy.py` | 框架基类（风控与执行）+ 你的策略（默认空白模板） |
+| 策略 | `user_data/strategies/framework_base.py`、`MartinLukPullback.py`、`FwRouter.py`、`MyStrategy.py` | 框架基类（风控与执行）+ 默认策略 MartinLukPullback、策略路由、空白模板 |
 | 监控与代理 | `monitor/` | Binance WebSocket 告警、freqtrade webhook 接收、OpenClaw 白名单代理、复盘指标 |
 | 研究 | `research/matrix.py`、`fwresearch/` | 回测矩阵、复核、G0；想法登记簿、筛因子（跨币种比较）、统计检验 |
 | 部署 | `deploy/install.sh`、`deploy/systemd/`、`deploy/sudoers/` | 一键部署、服务、看门狗、心跳、提权白名单 |
@@ -32,7 +32,7 @@
 # 在服务器上（Ubuntu / Debian，已按官方方式装好 OpenClaw，用户名 openclaw）
 git clone https://github.com/lepockyio-ops/Pockydetrader.git Pockydetrader && cd Pockydetrader
 sudo bash deploy/install.sh                     # 可重复运行；不会覆盖已有的密钥与配置；加 --with-news 启用新闻采集（可选）
-sudo nano /etc/s03/ft-trader.env                # 填 Binance API Key（不开提现、限制 IP）
+sudo nano /etc/s03/ft-trader.env                # 填交易所 API Key（默认配置是 Binance；不开提现、限制 IP）
 sudo nano /etc/s03/heartbeat.env                # 填另一台机器上的心跳地址
 # OpenClaw 2026.10.8 需要 Node ≥ 24.22.1 或 ≥ 26.12.1
 openclaw config patch --file /etc/s03/openclaw-templates/openclaw.s03.json5 --dry-run   # 校验（未知键会报错）

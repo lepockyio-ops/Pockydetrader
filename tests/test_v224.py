@@ -22,7 +22,7 @@ def test_martinluk_defaults_satisfy_limits_and_config_overrides():
     s = M.MartinLukPullback.__new__(M.MartinLukPullback)
     s.config = {"fw_limits": {"risk_per_trade": None, "max_open_risk": None}}
     assert s.fw["risk_per_trade"] == 0.00406 and s.fw["max_open_risk"] == 0.0203 and F.limits_problems(s.fw) == []
-    assert s.fw["corr_threshold"] is None and s.fw["max_hold_days"] is None          # 仍按 v2.23：默认关闭
+    assert "corr_threshold" not in s.fw and s.fw["max_hold_days"] is None            # v2.45 删除相关性限制；最长持仓默认关闭
     s.config = {"fw_limits": {"risk_per_trade": 0.002, "max_open_risk": 0.01}}
     assert s.fw["risk_per_trade"] == 0.002                                           # 你填的值优先
     rs = s.scaling_settings()

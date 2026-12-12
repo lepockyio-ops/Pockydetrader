@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback v2.31）
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · v2.45）
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -41,7 +41,7 @@
 | 止损护栏 0.8%–3% | 按下单价检查；成交后按成交价再查：止损必须在成交价的正确一侧（多单低于、空单高于）、距离不超过上限、实际风险不超过预算，否则立即市价离场（`fw_invalid_stop:<原因>`）；成交价更优导致距离不足下限时按 `better_fill_policy` 处理（默认放宽到下限，可选立即离场或保留原止损） | 跳空穿过止损时按交易所实际成交价离场，亏损可能超过 1R |
 | 单笔风险（v2.23 起必填，配置 `fw_limits.risk_per_trade`） | 名义价值 = 权益 × 单笔风险 /（止损距离 + 往返成本 0.16% + 资金费预留），且 ≤ 1 倍权益 | 成本与资金费只是**预留**，不代表回测已按这个口径扣费 |
 | 强平距离 ≥ 3 × 止损距离 | 逐仓杠杆公式，维持保证金率用估计值，杠杆 ≤ 30 与交易所上限 | 维持保证金率未逐笔核对交易所档位表（HYPE 2.5% 为估计） |
-| 入场前检查 | 新闻守卫（按方向；宏观发布窗口拦全部，v2.25）、总在险风险 ≤ `fw_limits.max_open_risk`（v2.23 起必填；挂单按下单数量和下单时生效的止损计入）、与已持仓或挂单的 30 日相关性 ≤ `corr_threshold`（v2.23 起默认关闭）；有部分成交、未撤完的入场单时一律拒绝 | 检查本身出错一律拒绝入场；缺日线、缺止损信息也拒绝 |
+| 入场前检查 | 新闻守卫（按方向；宏观发布窗口拦全部，v2.25）、总在险风险 ≤ `fw_limits.max_open_risk`（v2.23 起必填；挂单按下单数量和下单时生效的止损计入）、同方向净敞口 ≤ `max_net_exposure_r`（按 β 折算；相关性限制已在 v2.45 删除）；有部分成交、未撤完的入场单时一律拒绝 | 检查本身出错一律拒绝入场；缺日线、缺止损信息也拒绝 |
 | 交易所端止损 | 按绝对价格挂出，按**标记价**触发（`stoploss_price_type: mark`） | 市价止损的滑点由交易所决定 |
 | 分批止盈 | 每一档按实际成交量确认完成；有未完成订单时不重复下单；同一档 3 次未成交就跳过并告警 | 回测在每根 K 线开盘价评估，实盘约每 5 秒评估一次 |
 | 最长持有 30 天、Protections | 6 次止损 / 7 天 → 停 1 天；日回撤 2%、周回撤 4% 停新仓；平仓后冷却 60 分钟 | Protections 只按已实现盈亏计算，不是浮亏的实时熔断 |
@@ -106,10 +106,36 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.0 | 改为策略留空的框架模板 |
 | v2.2 | 研究前端：想法登记、因子库、统计检验；加入 HYPE 与跨币种比较 |
 | v2.3–v2.5 | 新闻事件守卫（BlockBeats + Odaily，规则只看正文） |
+| v2.6 | 按外部审查修正：止损随订单绑定、入场检查出错即拒绝、周期以策略为准、分批止盈按成交确认、总风险含挂单、缺数据即拒绝、组合回测、可复核的研究流程、更严格的统计判定、标记价止损、最长连亏口径；本手册重写 |
+| v2.7 | 按第二轮审查修正：部分成交时立即撤剩余并挂止损（撤单失败的情形见 v2.8）、挂单风险按下单数量计、上线判定单一入口、必需压力方案随策略声明、样本外起点事先登记并按入场时间归属、失败运行不留可用旧结果、指纹覆盖最终配置与数据内容、`better_fill_policy` 参数 |
+| v2.8 | 按第三轮审查修正：挂单风险用下单时实际生效的止损（与定仓一致）；部分成交撤单失败时拒绝新开仓并告警（文档改为“部分修复”）；上线判定加入 PBO 与矩阵尝试次数；只采用同一实验（时间段、交易对、版本）的运行，缺哈希、清单过期一律拒绝；样本外起点须落在回测区间内、登记早于回测；组合回测中途出错不留旧结果；数据缺口查起点、终点与内部断档；研究方案参数优先于策略参数，与 base 相同的方案不运行；G2 门槛变更写明理由 |
+| v2.9 | 按第四轮审查修正：价格已穿过止损而引擎未采用时立即离场（`fw_stop_crossed`）；部分成交监测移到 `bot_loop_start` 并持久化，监控新增 critical 告警、修正普通挂单的 `stop_missing` 误报；每次回测自动记入想法登记簿，样本外须早于想法的第一次回测、组合回测与矩阵须属于同一想法；PBO 的矩阵证据须完整且哈希一致；框架最低压力方案；手填 Sharpe 离散度不能小于矩阵值 |
+| v2.10 | 按第五轮审查修正：研究、组合回测、复盘的 R 共用同一口径（成交量 × 初始止损，不用兜底价）；`fw_stop_crossed`、`fw_invalid_stop` 计入 stopslip 压力与框架止损保护；监控读不到状态时保留计时并告警；PBO 改用组合回测的候选方案、只用开发区间；部分成交裸露规模的文档更正 |
+| v2.11 | 按第六轮审查修正：R 未知的交易逐层清点、最多判“证据不足”（不再静默排除）；研究端 R 的分母改用回测时记录的初始风险，复盘端读 freqtrade 数据库；事后推算用策略实际的止损上下限；PBO 周网格首尾覆盖并核对守恒；版本指纹补上风险模块 |
+| v2.12 | 按第七轮审查修正：候选方案的风险完整性独立判定，手填离散度不能替代缺失的证据；复核比较最终 R（新增 `portfolio-verify`）；复盘 R 只用记录、估算单列并报告读不到的原因；登记顺序用登记簿行号；指纹路径跨平台一致 |
+| v2.13 | freqtrade 升级到 2026.10（需要 Python ≥ 3.12）；支持多单与空单（止损、定仓、杠杆、止损穿越、分批止盈、相关性、风险记录、R、监控都按方向处理）；交易方向在配置里设置（`fw_trade_direction` 全局、`fw_pair_directions` 按交易对），默认多空都做；`s03ft doctor` 检查方向设置和监控交易对与白名单一致 |
+| v2.14 | 资产类别接口：配置 `fw_asset_classes` 把交易所的美股永续（例如 Binance TSLA/USDT:USDT）归到 `us_equity`，按 NYSE 交易日历（休市、提前收盘、夏令时）限制开仓，可选收盘 / 长假 / 个股事件前平仓，风险参数只能更严格；没声明的 TradFi 合约拒绝入场；新日历用 `register_calendar` 接入；`s03ft doctor` 检查类别配置。默认不启用 |
+| v2.15 | 模拟盘与回测的交易所端口：Binance / OKX / Hyperliquid 三套配置（加密货币 + 美股永续，标 `fw_sim_only`，实盘模式拒绝启动，不需要密钥）；`s03ft sim list / data / backtest / dryrun`；Hyperliquid 用逐对下载累积最近 5000 根 K 线；TradFi 识别补上 OKX `instCategory` 与 Hyperliquid HIP-3；README 标注推荐的新闻 API（EQN、BlockBeats、Odaily） |
+| v2.16 | 交易所官方模拟盘：Binance Demo Trading 与 Hyperliquid testnet 两套配置（`dry_run = false`、标 `fw_testnet_only`、单独数据库、关闭 WebSocket）；凭据只放权限 600 的 env 文件（模板 `deploy/testnet-*.env.example`），`s03ft testnet check / run`；框架守卫 `fw_venue.py` 核对 freqtrade 实际使用的接口全部是测试环境、Hyperliquid 按测试网签名，否则拒绝启动与入场 |
+| v2.17 | 官方模拟盘增加 Bybit（原生 demo_trading）、Bitget（同域名 + PAPTRADING 头）、OKX（同域名 + x-simulated-trading 头）、Gate（新测试网域名 api-testnet.gateapi.io，旧域名不允许）；守卫按交易所规则核对主机、ccxt 选项与请求头；OKX、Bitget 凭据含 Passphrase |
+| v2.18 | 模拟配置与官方模拟盘配置开放所在交易所的全部永续：freqtrade 动态列表（模拟配置加流动性过滤：成交额、上线天数、价差，示例值）；`us_equity.auto_tradfi` 按交易所元数据自动归类股票合约，默认排除商品、外汇、非美股、未上市公司（`DEFAULT_TRADFI_EXCLUDE` + `pair_blacklist`）；TradFi 识别补上 Bitget `isRwa`；`s03ft sim pairs` 存固定列表供回测与下载数据（有幸存者偏差）；实盘模板 config.json 不变 |
+| v2.19 | 挂单入场：配置 `fw_entry.mode` = taker（默认，行为不变）/ maker（同侧最优价）/ limit（策略的 `fw_entry_price`）；挂单期间按等待时间、止损先穿、反向信号、入场闸门撤单；定仓与止损护栏按挂单价；post-only 用 freqtrade 的 `order_time_in_force`；研究压力方案 `fillthru` 在挂单模式下自动必需；`s03ft doctor` 检查设置一致性 |
+| v2.20 | 入场方式默认 auto：三种都开放，策略在信号行写 `fw_entry_mode` 逐个选（没写时有挂单价就挂 limit，否则直接成交）；配置仍可锁定一种；`unfilledtimeout.entry` 改为 60 分钟硬上限，直接成交单 3 分钟由框架撤单；auto 下只用直接成交的策略可写理由豁免 `fillthru`；核对了阶段挂单止盈止损的可行范围（未实现） |
+| v2.21 | 按外部审计修正：重启后 PAUSED（不再 STOPPED）并告警；下单价越过计划边界拒绝入场、价格夹取比例 0.05；交易所上没有止损单不算采用，缺失 60 秒以 `fw_no_exchange_stop` 离场；研究回测用 1 分钟撮合明细并检查数据；实盘配置的入场方式参与 `fillthru` 判断；可选总开关 `fw_kill_switch`；maker 无订单簿拒绝；新闻守卫失效告警；记录版本 / 参数哈希、完整计划快照与执行质量 |
+| v2.22 | 新闻从“只拦截”改为辅助交易：事件带方向倾向（rule / tag 两种归属）作为数据列交给策略（`uses_news`）；守卫按方向（利空拦做多、利好拦做空、交易所级拦全部）；EQN 事件触发扫描（WebSocket + REST 5 秒兜底，`s03-news-eqn`），新事件立即重新评估相关交易对；新闻单同一事件只开一次；实盘默认只写影子账本（`fw_news.live_orders`）；回测用事件历史（`S03_NEWS_EVENTS_HISTORY`），没有就判“证据不足”；示例策略 NewsEventExample |
+| v2.23 | 默认策略改为 MartinLukPullback（全市场配置下也能产生信号）；单笔风险与总在险风险没有默认值，必须在配置 `fw_limits` 填写，没填拒绝启动；最大同时持仓数默认不限（`max_open_trades = -1`）；相关性限制与最长持仓默认关闭；`fwresearch limits` 按回测推导交易限制的实测值与候选值；README 列出建议检查的交易条件与杠杆风险 |
+| v2.24 | MartinLukPullback 自带默认风险配置：单笔 0.406%、总在险 2.03%（用户设定的 15% 最大回撤 ÷ 测量回测最大回撤 36.95R，持仓峰值 5）；弹性风险 `fw_risk_scaling`：按已实现回撤分档缩放单笔与总在险风险（33% / 50% / 67% → 0.75 / 0.5 / 0.25，示例值），收复后恢复；配置填了值就覆盖策略 |
+| v2.25 | 宏观事件守卫并入新闻：Odaily / BlockBeats / EQN 快讯确认了发布时间（预告）或已公布（确认）的 CPI、PPI、非农、FOMC、PCE、GDP、鲍威尔讲话，在发布前 120 分钟到后 60 分钟拦截全部新开仓（`fw_news.macro_guard`，可关闭）；没有快讯就不拦；官方日历守卫改为可选、默认关闭（`S03_EVENT_CALENDAR_GUARD=1` 恢复），`s03ft doctor` 只在开启时检查日历 |
+| v2.26 | 项目改名 Pockydetrader；官方模拟盘交易对体检 `s03ft testnet pairs`（只保留可交易、行情新鲜、有成交的交易对，`testnet run` 默认使用）；只读对账 `s03ft testnet reconcile`（交易所持仓 / 挂单 ↔ freqtrade 数据库） |
+| v2.27 | freqtrade 升级到 2026.11（要求 pandas ≥ 3.0；Hyperliquid 只减仓订单的成交数量修正；回测回撤计入合约持仓浮动盈亏；价格取整重写）。框架代码不需要改动：全部测试通过，MartinLukPullback 同一区间回测 224 笔逐笔一致，新闻触发重新评估在 dry-run 实测正常；新增 `tests/test_freqtrade_internals.py` 核对框架依赖的 freqtrade 内部行为 |
+| v2.28 | 所有配置默认全市场（加密货币 + 美股永续）+ 流动性过滤（实盘模板与本地试跑配置也改为动态列表，美股个股事件文件不再是必要条件）；按资产类别的持仓数上限 `fw_limits.max_positions`（加密货币 5、美股永续 5，用户设定，可改、可写 null 不限）；`s03ft pairs freeze` 生成固定列表供回测、下载数据和研究矩阵使用 |
 | v2.29 | 按审查修复：总开关按实时标记价计算浮亏、触发时撤入场挂单；同方向净敞口上限（按对 BTC 的 β 折算，`max_net_exposure_r` 3.0，示例值）与集中止损压力 `clusterstop`；维持保证金用交易所分档并在成交后复核强平距离；下单价取整到安全一侧、按取整后的价格核对，配置加 `PriceFilter`；弹性风险按平仓笔数缓存；名额按策略优先级 `fw_priority` 与当时 24 小时成交额分配；回测按当时的成交额与上市天数选币，冻结列表缺这些条件时判定最高“证据不足”；修正相关性检查在回测里使用未来日线的问题 |
 | v2.30 | 美股合约（OKX、Hyperliquid、Bitget、Binance 的股票永续）：休市时可以开仓，单笔风险 × 0.5（`closed_entry_risk_scale`，用户设定）；接入 Nasdaq 公开财报日历（无需 Key，`s03-equity-events` 每天更新，`s03ft equity-events build` 回填历史），财报前 24 小时到后 1 小时不开新仓、持仓在财报前平掉（示例值）；财报按代码匹配，可用 `event_aliases` 把杠杆 ETF 映射到标的 |
 | v2.31 | 按审查修复：休市可开仓时开盘前 / 收盘后同样有 15 分钟缓冲；盘前、盘后财报的禁止开仓延续到下次开盘缓冲结束；休市开仓至少按 3% 跳空定仓（`closed_gap_floor_pct`，用户设定）；财报日历严重失败时不刷新生成时间、个别远期日期失败不告警；每日快照与按当时可见的财报历史（`s03ft equity-events pit`）；研究提示检查财报文件覆盖范围；总开关一次批量取价、不重试；注定被拒的高优先级信号不再占名额 |
 | v2.32 | 交易所级新闻事件（被盗、宕机、暂停提现等）不论哪个交易所、包括本交易所，都当作全市场利空：只拦新开多单，空单照常（用户设定） |
+| v2.33 | 交易所级新闻事件按“件”算（用户设定 2026-12-09）：同一交易所、同一类别的后续报道并入同一事件，不再续期，守卫最多 12 小时；后续 / 利好报道不生成事件；enforcement 只认真正的执法。交易行为：交易所出事后的做多拦截时间大幅缩短 |
+| v2.34 | MartinLukPullback 可选模式（默认关闭）：退出模式 `luk_exit` V0–V3、日线回撤入场背景 `luk_entry`。默认不改变交易行为，打开任何一个都是新的研究尝试 |
+| v2.35 | 行情状态（`fw_regime.py`）：在信息层和策略层之间按参考标的已收盘日线判断上涨 / 下跌 / 震荡（EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认；加密货币看 BTC，美股永续看自己），每根 K 线带 `regime` 列给策略用；默认只算不拦，`fw_regime.gate` 打开后按状态清掉不允许的方向（用户设定）。阈值都是示例值 |
 | v2.36 | 策略槽位（`fw_regime.slots`，震荡槽空置、趋势槽 MartinLukPullback）与按行情改参数（`fw_regime.params`：只调上涨 / 下跌；入场参数按信号行、离场与 `risk_scale` 按开仓时状态，持仓期间不变；`risk_scale` ≤ 1）。入场计划新增 `g=` 记录开仓时行情，复盘按它拆分。默认都关闭，关闭时 MartinLukPullback 信号与 v2.35 逐行相同。用户设定 2026-12-11 |
 | v2.37 | 删除官方事件日历（美联储 FOMC、BLS、BEA；v2.25 起默认关闭）：去掉 `monitor/events_calendar.py`、`s03-events` 服务与定时器、`/etc/s03/events.env`、`s03ft events` 命令、框架的 `event_*` 参数与日历检查；宏观事件只由新闻宏观守卫处理。默认关闭时交易行为不变。用户决定 2026-12-11 |
 | v2.38 | 按开仓时行情状态复盘：组合回测的逐笔 CSV 加 `regime` 列、结果加 `by_regime`（行情 × 方向：笔数、净盈亏、胜率、每笔平均 R）；`s03ft metrics` / `status` / `daily` 输出 `by_regime`。只读统计，交易行为不变 |
@@ -117,32 +143,9 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.40 | 策略路由：新策略 `FwRouter`（`fw_router.py`），配置 `fw_router` 写槽位 → 子策略类名，默认只在趋势槽位挂 MartinLukPullback、震荡空置（用户设定 2026-12-11）；按 `fw_regime.slots` 每根 K 线选一个子策略，入场计划记 `k=`，离场交回开仓的子策略，风险和名额统一计算；版本快照加入子策略文件和 `fw_regime` / `fw_selection` / `fw_router`。只挂 Pullback 时与单独运行逐笔相同（OKX 3 币 1h，420 笔，已核验）。不用 FwRouter 时行为不变 |
 | v2.41 | 精简（用户决定 2026-12-11）：删除 Bybit / Bitget / Gate 的官方模拟盘配置和代码分支（保留 Binance、OKX、Hyperliquid）；删除 Vibe-Trading 接入（因子库桥接、`vt-check`、MCP 白名单代理 `mcp-guard`，移植的统计检验保留）；删除 BlockBeats 接口、MCP 与数据快照（`s03-news-data`），`fwresearch/blockbeats.py` 改名 `news_rules.py`，新闻守卫规则不变、周期采集只用 Odaily；OpenClaw 配置片段不再有 MCP 服务器。交易行为不变 |
 | v2.42 | 可选的 Hermes Agent 运营方式（用户决定 2026-12-12）：一个 agent + 普通子 agent（`deploy/hermes/`，`install.sh --agent hermes`）。合并后的规则 `AGENTS.md` 与技能由 root 拥有；唤醒改为 `s03-hermes-wake`（systemd drop-in，`--oneshot`，只开 terminal / file / delegation / skills / todo）；监控告警可写进文件队列 `[agent_spool]`。Hermes 没有命令白名单、子 agent 继承全部工具，所以权限只有一份（底线 sudoers、文件权限、交易所端止损、总开关不变）。默认仍是 OpenClaw 4 个 agent，交易行为不变 |
-| v2.44 | Hermes 版直接用你已经装好的 Hermes agent（用户决定 2026-12-12）：`install.sh` 不再要求专用账号 `hermes`，`--agent-user` 默认是执行 sudo 的账号；不新建 profile，`S03_HERMES_PROFILE` 留空 = 用这个账号当前的 agent；`hermes.env` 写入 hermes 的绝对路径。配置片段只保留 S03 必需项（技能目录、无人值守 deny、S03 黑名单、delegation），不再关掉日常工具。新增 `s03-dispatch` 技能，平时对话里提到 S03 也按调度流程走。账号能 sudo 任意命令时只警告、照常安装。交易行为不变 |
 | v2.43 | 默认 agent 改为 Hermes（用户决定 2026-12-12）：`install.sh` 不带 `--agent` 时装 Hermes，OpenClaw 用 `--agent openclaw`。主 agent 只调度：按任务类型读 `roles/<角色>.md`，用 `delegate_task` 交给一个角色子 agent，自己不执行命令；研究、复盘的角色子 agent 可再派一层叶子（`max_spawn_depth: 2`，最多 4 个并行）。README 开头加“交给 agent 运营”。交易行为不变 |
-| v2.35 | 行情状态（`fw_regime.py`）：在信息层和策略层之间按参考标的已收盘日线判断上涨 / 下跌 / 震荡（EMA50 方向 + ADX(14) ≥ 20，连续 2 天确认；加密货币看 BTC，美股永续看自己），每根 K 线带 `regime` 列给策略用；默认只算不拦，`fw_regime.gate` 打开后按状态清掉不允许的方向（用户设定）。阈值都是示例值 |
-| v2.28 | 所有配置默认全市场（加密货币 + 美股永续）+ 流动性过滤（实盘模板与本地试跑配置也改为动态列表，美股个股事件文件不再是必要条件）；按资产类别的持仓数上限 `fw_limits.max_positions`（加密货币 5、美股永续 5，用户设定，可改、可写 null 不限）；`s03ft pairs freeze` 生成固定列表供回测、下载数据和研究矩阵使用 |
-| v2.27 | freqtrade 升级到 2026.11（要求 pandas ≥ 3.0；Hyperliquid 只减仓订单的成交数量修正；回测回撤计入合约持仓浮动盈亏；价格取整重写）。框架代码不需要改动：全部测试通过，MartinLukPullback 同一区间回测 224 笔逐笔一致，新闻触发重新评估在 dry-run 实测正常；新增 `tests/test_freqtrade_internals.py` 核对框架依赖的 freqtrade 内部行为 |
-| v2.26 | 项目改名 Pockydetrader；官方模拟盘交易对体检 `s03ft testnet pairs`（只保留可交易、行情新鲜、有成交的交易对，`testnet run` 默认使用）；只读对账 `s03ft testnet reconcile`（交易所持仓 / 挂单 ↔ freqtrade 数据库） |
-| v2.25 | 宏观事件守卫并入新闻：Odaily / BlockBeats / EQN 快讯确认了发布时间（预告）或已公布（确认）的 CPI、PPI、非农、FOMC、PCE、GDP、鲍威尔讲话，在发布前 120 分钟到后 60 分钟拦截全部新开仓（`fw_news.macro_guard`，可关闭）；没有快讯就不拦；官方日历守卫改为可选、默认关闭（`S03_EVENT_CALENDAR_GUARD=1` 恢复），`s03ft doctor` 只在开启时检查日历 |
-| v2.24 | MartinLukPullback 自带默认风险配置：单笔 0.406%、总在险 2.03%（用户设定的 15% 最大回撤 ÷ 测量回测最大回撤 36.95R，持仓峰值 5）；弹性风险 `fw_risk_scaling`：按已实现回撤分档缩放单笔与总在险风险（33% / 50% / 67% → 0.75 / 0.5 / 0.25，示例值），收复后恢复；配置填了值就覆盖策略 |
-| v2.23 | 默认策略改为 MartinLukPullback（全市场配置下也能产生信号）；单笔风险与总在险风险没有默认值，必须在配置 `fw_limits` 填写，没填拒绝启动；最大同时持仓数默认不限（`max_open_trades = -1`）；相关性限制与最长持仓默认关闭；`fwresearch limits` 按回测推导交易限制的实测值与候选值；README 列出建议检查的交易条件与杠杆风险 |
-| v2.22 | 新闻从“只拦截”改为辅助交易：事件带方向倾向（rule / tag 两种归属）作为数据列交给策略（`uses_news`）；守卫按方向（利空拦做多、利好拦做空、交易所级拦全部）；EQN 事件触发扫描（WebSocket + REST 5 秒兜底，`s03-news-eqn`），新事件立即重新评估相关交易对；新闻单同一事件只开一次；实盘默认只写影子账本（`fw_news.live_orders`）；回测用事件历史（`S03_NEWS_EVENTS_HISTORY`），没有就判“证据不足”；示例策略 NewsEventExample |
-| v2.21 | 按外部审计修正：重启后 PAUSED（不再 STOPPED）并告警；下单价越过计划边界拒绝入场、价格夹取比例 0.05；交易所上没有止损单不算采用，缺失 60 秒以 `fw_no_exchange_stop` 离场；研究回测用 1 分钟撮合明细并检查数据；实盘配置的入场方式参与 `fillthru` 判断；可选总开关 `fw_kill_switch`；maker 无订单簿拒绝；新闻守卫失效告警；记录版本 / 参数哈希、完整计划快照与执行质量 |
-| v2.20 | 入场方式默认 auto：三种都开放，策略在信号行写 `fw_entry_mode` 逐个选（没写时有挂单价就挂 limit，否则直接成交）；配置仍可锁定一种；`unfilledtimeout.entry` 改为 60 分钟硬上限，直接成交单 3 分钟由框架撤单；auto 下只用直接成交的策略可写理由豁免 `fillthru`；核对了阶段挂单止盈止损的可行范围（未实现） |
-| v2.19 | 挂单入场：配置 `fw_entry.mode` = taker（默认，行为不变）/ maker（同侧最优价）/ limit（策略的 `fw_entry_price`）；挂单期间按等待时间、止损先穿、反向信号、入场闸门撤单；定仓与止损护栏按挂单价；post-only 用 freqtrade 的 `order_time_in_force`；研究压力方案 `fillthru` 在挂单模式下自动必需；`s03ft doctor` 检查设置一致性 |
-| v2.18 | 模拟配置与官方模拟盘配置开放所在交易所的全部永续：freqtrade 动态列表（模拟配置加流动性过滤：成交额、上线天数、价差，示例值）；`us_equity.auto_tradfi` 按交易所元数据自动归类股票合约，默认排除商品、外汇、非美股、未上市公司（`DEFAULT_TRADFI_EXCLUDE` + `pair_blacklist`）；TradFi 识别补上 Bitget `isRwa`；`s03ft sim pairs` 存固定列表供回测与下载数据（有幸存者偏差）；实盘模板 config.json 不变 |
-| v2.17 | 官方模拟盘增加 Bybit（原生 demo_trading）、Bitget（同域名 + PAPTRADING 头）、OKX（同域名 + x-simulated-trading 头）、Gate（新测试网域名 api-testnet.gateapi.io，旧域名不允许）；守卫按交易所规则核对主机、ccxt 选项与请求头；OKX、Bitget 凭据含 Passphrase |
-| v2.16 | 交易所官方模拟盘：Binance Demo Trading 与 Hyperliquid testnet 两套配置（`dry_run = false`、标 `fw_testnet_only`、单独数据库、关闭 WebSocket）；凭据只放权限 600 的 env 文件（模板 `deploy/testnet-*.env.example`），`s03ft testnet check / run`；框架守卫 `fw_venue.py` 核对 freqtrade 实际使用的接口全部是测试环境、Hyperliquid 按测试网签名，否则拒绝启动与入场 |
-| v2.15 | 模拟盘与回测的交易所端口：Binance / OKX / Hyperliquid 三套配置（加密货币 + 美股永续，标 `fw_sim_only`，实盘模式拒绝启动，不需要密钥）；`s03ft sim list / data / backtest / dryrun`；Hyperliquid 用逐对下载累积最近 5000 根 K 线；TradFi 识别补上 OKX `instCategory` 与 Hyperliquid HIP-3；README 标注推荐的新闻 API（EQN、BlockBeats、Odaily） |
-| v2.14 | 资产类别接口：配置 `fw_asset_classes` 把交易所的美股永续（例如 Binance TSLA/USDT:USDT）归到 `us_equity`，按 NYSE 交易日历（休市、提前收盘、夏令时）限制开仓，可选收盘 / 长假 / 个股事件前平仓，风险参数只能更严格；没声明的 TradFi 合约拒绝入场；新日历用 `register_calendar` 接入；`s03ft doctor` 检查类别配置。默认不启用 |
-| v2.13 | freqtrade 升级到 2026.10（需要 Python ≥ 3.12）；支持多单与空单（止损、定仓、杠杆、止损穿越、分批止盈、相关性、风险记录、R、监控都按方向处理）；交易方向在配置里设置（`fw_trade_direction` 全局、`fw_pair_directions` 按交易对），默认多空都做；`s03ft doctor` 检查方向设置和监控交易对与白名单一致 |
-| v2.12 | 按第七轮审查修正：候选方案的风险完整性独立判定，手填离散度不能替代缺失的证据；复核比较最终 R（新增 `portfolio-verify`）；复盘 R 只用记录、估算单列并报告读不到的原因；登记顺序用登记簿行号；指纹路径跨平台一致 |
-| v2.11 | 按第六轮审查修正：R 未知的交易逐层清点、最多判“证据不足”（不再静默排除）；研究端 R 的分母改用回测时记录的初始风险，复盘端读 freqtrade 数据库；事后推算用策略实际的止损上下限；PBO 周网格首尾覆盖并核对守恒；版本指纹补上风险模块 |
-| v2.10 | 按第五轮审查修正：研究、组合回测、复盘的 R 共用同一口径（成交量 × 初始止损，不用兜底价）；`fw_stop_crossed`、`fw_invalid_stop` 计入 stopslip 压力与框架止损保护；监控读不到状态时保留计时并告警；PBO 改用组合回测的候选方案、只用开发区间；部分成交裸露规模的文档更正 |
-| v2.9 | 按第四轮审查修正：价格已穿过止损而引擎未采用时立即离场（`fw_stop_crossed`）；部分成交监测移到 `bot_loop_start` 并持久化，监控新增 critical 告警、修正普通挂单的 `stop_missing` 误报；每次回测自动记入想法登记簿，样本外须早于想法的第一次回测、组合回测与矩阵须属于同一想法；PBO 的矩阵证据须完整且哈希一致；框架最低压力方案；手填 Sharpe 离散度不能小于矩阵值 |
-| v2.8 | 按第三轮审查修正：挂单风险用下单时实际生效的止损（与定仓一致）；部分成交撤单失败时拒绝新开仓并告警（文档改为“部分修复”）；上线判定加入 PBO 与矩阵尝试次数；只采用同一实验（时间段、交易对、版本）的运行，缺哈希、清单过期一律拒绝；样本外起点须落在回测区间内、登记早于回测；组合回测中途出错不留旧结果；数据缺口查起点、终点与内部断档；研究方案参数优先于策略参数，与 base 相同的方案不运行；G2 门槛变更写明理由 |
-| v2.7 | 按第二轮审查修正：部分成交时立即撤剩余并挂止损（撤单失败的情形见 v2.8）、挂单风险按下单数量计、上线判定单一入口、必需压力方案随策略声明、样本外起点事先登记并按入场时间归属、失败运行不留可用旧结果、指纹覆盖最终配置与数据内容、`better_fill_policy` 参数 |
-| v2.6 | 按外部审查修正：止损随订单绑定、入场检查出错即拒绝、周期以策略为准、分批止盈按成交确认、总风险含挂单、缺数据即拒绝、组合回测、可复核的研究流程、更严格的统计判定、标记价止损、最长连亏口径；本手册重写 |
+| v2.44 | Hermes 版直接用你已经装好的 Hermes agent（用户决定 2026-12-12）：`install.sh` 不再要求专用账号 `hermes`，`--agent-user` 默认是执行 sudo 的账号；不新建 profile，`S03_HERMES_PROFILE` 留空 = 用这个账号当前的 agent；`hermes.env` 写入 hermes 的绝对路径。配置片段只保留 S03 必需项（技能目录、无人值守 deny、S03 黑名单、delegation），不再关掉日常工具。新增 `s03-dispatch` 技能，平时对话里提到 S03 也按调度流程走。账号能 sudo 任意命令时只警告、照常安装。交易行为不变 |
+| v2.45 | 精简（用户决定 2026-12-12）：删除相关性限制 `corr_threshold`（默认关闭，同方向风险由按 β 折算的净敞口 `max_net_exposure_r` 管）；已部署配置里写着 `null` 照常启动，写了数值会拒绝启动并提示删掉。删除根目录的 v2.0 旧手册；OPENCLAW.md、FRAMEWORK.md 不再写“默认空白模板”；手册补 v2.33、v2.34 并按版本排序。交易行为不变 |
 
 ## 来源
 
