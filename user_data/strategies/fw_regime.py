@@ -55,6 +55,14 @@ v2.46（用户决定 2026-12-12，全量审核 A8 / A9 / A11）
     不看个股自己。没写的类别仍看自己。参考合约的日线由框架固定订阅。
   - 状态切换提醒（A11）："notify": true（默认）：实盘 / dry-run 里参考标的的状态（方向或波动）变了，
     写一行到 user_data/logs/fw_regime_events.jsonl（监控读它转给 agent），同时 freqtrade 发一条消息（配置了 Telegram 时收到）。
+
+v2.49（全量审核 A7）
+  - 市场广度：同类别（加密货币 / 美股永续）白名单里，单币趋势分桶（asset）为领先、落后的占比。领先 ≥ 30% 且落后 < 30% = broad_up，
+    落后 ≥ 30% 且领先 < 30% = broad_down，其余 mixed；能分类的少于 5 个为未知（示例值，未经数据验证）。
+    每根 K 线带 regime_breadth 列（1 / 0 / -1 / NaN），入场计划记 b=（u / m / d / ?），复盘按它拆分。
+    "fw_regime": {"breadth": {"long_min": 0.3, "short_min": 0.3, "min_universe": 5, "combine": false}}
+    combine = true 时广度参与行情状态：上涨但广度不是 broad_up、下跌但广度不是 broad_down → 改判为震荡（会改变槽位和 gate 的结果）。
+    默认 false：只记录，交易行为不变（用户决定 2026-12-12）。
 """
 from __future__ import annotations
 
@@ -88,7 +96,10 @@ DEFAULTS = {
     "vol": {"atr": 14, "lookback": 365, "high_pct": 0.7, "risk_scale": {"high": 1.0, "low": 1.0}},
     "class_reference": {},
     "notify": True,
+    # v2.49：市场广度（全量审核 A7），见文件开头
+    "breadth": {"long_min": 0.3, "short_min": 0.3, "min_universe": 5, "combine": False},
 }
+BREADTH_NAMES = {1: "broad_up", 0: "mixed", -1: "broad_down"}
 VOL_NAMES = {1: "high", 0: "low"}
 ASSET_NAMES = {1: "leading", 0: "neutral", -1: "lagging"}
 STATES = ("up", "down", "range")
@@ -172,6 +183,19 @@ def settings(config: dict | None) -> dict:
         raise ValueError("fw_regime.class_reference 必须是 {资产类别: 交易对}，例如 {\"us_equity\": \"QQQ/USDT:USDT\"}")
     if not isinstance(st["notify"], bool):
         raise ValueError("fw_regime.notify 必须是 true / false")
+    b = st["breadth"]
+    if not isinstance(b, dict) or set(b) - set(DEFAULTS["breadth"]):
+        raise ValueError("fw_regime.breadth 只能含 long_min / short_min / min_universe / combine")
+    b = {**DEFAULTS["breadth"], **b}
+    for k in ("long_min", "short_min"):
+        x = b[k]
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not 0 < x < 1:
+            raise ValueError(f"fw_regime.breadth.{k} 必须在 (0, 1) 之间")
+        b[k] = float(x)
+    _pos_int(b["min_universe"], "breadth.min_universe", 2)
+    if not isinstance(b["combine"], bool):
+        raise ValueError("fw_regime.breadth.combine 必须是 true / false")
+    st["breadth"] = b
     return st
 
 
@@ -327,6 +351,49 @@ def daily_asset(daily: pd.DataFrame, st: dict) -> pd.DataFrame:
     d = daily[["date", "close"]].reset_index(drop=True).copy()
     d["regime"] = asset_bucket(d["close"], st["asset"]["fast"], st["asset"]["slow"])
     return d
+
+
+def daily_breadth(dailies: dict, st: dict) -> pd.DataFrame:
+    """v2.49（A7）：同类别全部交易对的日线 → 每天收盘后的市场广度。
+    领先（收盘 > EMA fast > EMA slow，同 regime_asset）占比 ≥ long_min 且落后占比 < short_min = broad_up（1）；
+    落后占比 ≥ short_min 且领先占比 < long_min = broad_down（-1）；其余 mixed（0）；当天能分类的交易对少于 min_universe = NaN。
+    返回列 date / lead / lag / n / regime（regime 列方便直接用 align 对齐）。只用当天及以前的收盘。"""
+    a, b = st["asset"], st["breadth"]
+    cols = {}
+    for p, d in dailies.items():
+        if d is None or d.empty or not {"date", "close"} <= set(d.columns):
+            continue
+        cols[p] = pd.Series(asset_bucket(d["close"].reset_index(drop=True), a["fast"], a["slow"]).to_numpy(),
+                            index=pd.DatetimeIndex(d["date"]))
+    if not cols:
+        return pd.DataFrame(columns=["date", "lead", "lag", "n", "regime"])
+    wide = pd.DataFrame(cols).sort_index()
+    n = wide.notna().sum(axis=1)
+    ok = n >= int(b["min_universe"])
+    lead = ((wide == 1).sum(axis=1) / n.where(n > 0)).where(ok)
+    lag = ((wide == -1).sum(axis=1) / n.where(n > 0)).where(ok)
+    up = (lead >= b["long_min"]) & (lag < b["short_min"])
+    dn = (lag >= b["short_min"]) & (lead < b["long_min"])
+    reg = pd.Series(np.where(up, 1.0, np.where(dn, -1.0, 0.0)), index=wide.index).where(ok)
+    return pd.DataFrame({"date": wide.index, "lead": lead.to_numpy(), "lag": lag.to_numpy(), "n": n.to_numpy(),
+                         "regime": reg.to_numpy()}).reset_index(drop=True)
+
+
+def breadth_name(v) -> str | None:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return None
+    return BREADTH_NAMES.get(int(v))
+
+
+def combine_breadth(regime, breadth) -> np.ndarray:
+    """v2.49：breadth.combine 打开时，BTC 上涨但广度不是 broad_up、或 BTC 下跌但广度不是 broad_down → 改判为震荡。
+    广度未知时保留原状态（不因为数据不够而改判）。"""
+    r = np.asarray(regime, dtype=float).copy()
+    b = np.asarray(breadth, dtype=float)
+    known = ~np.isnan(b)
+    r[known & (r == UP) & (b != 1)] = RANGE
+    r[known & (r == DOWN) & (b != -1)] = RANGE
+    return r
 
 
 def vol_state(daily: pd.DataFrame, st: dict) -> pd.Series:

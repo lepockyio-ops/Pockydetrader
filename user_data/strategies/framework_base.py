@@ -244,12 +244,13 @@ def isolated_leverage(stop_dist: float, max_lev: float, mm: float, fw: dict = FW
 
 PLAN_PREFIX = "fw|"
 RG_CODES = {"up": "u", "down": "d", "range": "r"}
-RV_CODES = {"high": "h", "low": "l"}                                  # v2.46：开仓时的波动状态（v=）
+RV_CODES = {"high": "h", "low": "l"}
+RB_CODES = {"broad_up": "u", "mixed": "m", "broad_down": "d"}       # v2.49：开仓时的市场广度（b=）                                  # v2.46：开仓时的波动状态（v=）
 RA_CODES = {"leading": "l", "neutral": "n", "lagging": "g"}            # v2.39：开仓时的单币趋势分桶（a=）           # v2.36：入场计划里的行情状态（g=）
 
 
 def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None, regime=None, asset=None, route=None,
-                vol=None) -> str:
+                vol=None, breadth=None) -> str:
     """入场计划 → enter_tag（freqtrade 把它存进订单与交易，最长 255 字符）。entry：limit 模式的挂单价（v2.19，可选）；
     mode：这个信号的下单方式（v2.20，auto 模式用，可选）。"""
     sv = f"{float(stop):.10g}" if stop is not None and stop == stop else "nan"
@@ -267,6 +268,8 @@ def encode_plan(stop, cap, ts, user: str = "", entry=None, mode=None, news=None,
         tag += f"|a={asset}"
     if vol is not None:                                        # v2.46：信号那根 K 线的波动状态（h / l；? = 未知）
         tag += f"|v={vol}"
+    if breadth is not None:                                    # v2.49：信号那根 K 线的市场广度（u / m / d；? = 未知）
+        tag += f"|b={breadth}"
     if isinstance(route, str) and route.strip():               # v2.40：策略路由下开这笔的子策略（类名）
         tag += f"|k={route.strip()[:40].replace('|', '').replace('=', '')}"
     return (tag + f"|u={user}")[:255] if user else tag
@@ -297,7 +300,8 @@ def decode_plan(tag) -> dict | None:
     return {"stop": stop, "cap": cap, "t": t, "user": parts.get("u", ""), "entry": entry, "mode": parts.get("m") or None,
             "news": parts.get("n") or None, "regime": {"u": "up", "d": "down", "r": "range"}.get(parts.get("g") or ""),
             "asset": {"l": "leading", "n": "neutral", "g": "lagging"}.get(parts.get("a") or ""), "route": parts.get("k") or None,
-            "vol": {"h": "high", "l": "low"}.get(parts.get("v") or "")}
+            "vol": {"h": "high", "l": "low"}.get(parts.get("v") or ""),
+            "breadth": {"u": "broad_up", "m": "mixed", "d": "broad_down"}.get(parts.get("b") or "")}
 
 
 def _utc(s) -> pd.Timestamp:
@@ -656,9 +660,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         df["_fw_rg"] = df["regime"] if "regime" in df else float("nan")   # v2.36：信号行的状态，随 delay1 一起推迟
         df["_fw_ra"] = df["regime_asset"] if "regime_asset" in df else float("nan")   # v2.39：单币趋势分桶
         df["_fw_rv"] = df["regime_vol"] if "regime_vol" in df else float("nan")       # v2.46：波动状态
+        df["_fw_rb"] = df["regime_breadth"] if "regime_breadth" in df else float("nan")   # v2.49：市场广度
         delay = int(self.fw.get("research_entry_delay_bars") or 0)
         if delay > 0 and self._runmode() in RESEARCH_RUNMODES:
-            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "_fw_rv", "fw_priority",
+            cols = [c for c in (*sides, "fw_stop", "fw_entry_cap", "fw_entry_price", "fw_entry_mode", "fw_news_ev", "enter_tag", "_fw_rg", "_fw_ra", "_fw_rv", "_fw_rb", "fw_priority",
                                 "fw_route")
                     if c in df.columns]
             df[cols] = df[cols].shift(delay)
@@ -691,11 +696,12 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         rgc = [RG_CODES.get(RG.state_name(v), "?") for v in df["_fw_rg"][m]]          # v2.36：开仓时的行情状态
         rac = [RA_CODES.get(RG.asset_name(v), "?") for v in df["_fw_ra"][m]]         # v2.39：开仓时的单币趋势分桶
         rvc = [RV_CODES.get(RG.vol_name(v), "?") for v in df["_fw_rv"][m]]           # v2.46：开仓时的波动状态
+        rbc = [RB_CODES.get(RG.breadth_name(v), "?") for v in df["_fw_rb"][m]]       # v2.49：开仓时的市场广度
         rte = (df["fw_route"] if "fw_route" in df else pd.Series(None, index=df.index, dtype=object))[m]   # v2.40：策略路由的子策略
         df.loc[m, "enter_tag"] = [encode_plan(sv, cv, tv, "" if uv.startswith(PLAN_PREFIX) else uv, ev, md if isinstance(md, str) else None,
-                                              nv if isinstance(nv, str) else None, gv, av, kv if isinstance(kv, str) else None, wv)
-                                  for sv, cv, tv, uv, ev, md, nv, gv, av, kv, wv
-                                  in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac, rte, rvc)]
+                                              nv if isinstance(nv, str) else None, gv, av, kv if isinstance(kv, str) else None, wv, bv)
+                                  for sv, cv, tv, uv, ev, md, nv, gv, av, kv, wv, bv
+                                  in zip(stop, cap, df["date"][m], user, ent, mod, nev, rgc, rac, rte, rvc, rbc)]
         return df
 
     # ---------------------------------------------------------- 行情状态（v2.35，fw_regime.py）
@@ -751,7 +757,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             reg = self.regime_daily(ref) if ref else None
             if reg is None:
                 self._regime_warn(f"nodata:{ref}", "行情状态：取不到 %s 的日线，regime 为未知", ref)
-                return self._add_asset_column(df, pair)
+                return self._add_breadth_column(self._add_asset_column(df, pair), pair)
             df["regime"] = RG.align(df["date"], reg, self.timeframe)
             if df["regime"].isna().all():
                 self._regime_warn(f"short:{ref}", "行情状态：%s 的日线不够 %d 根，regime 为未知（startup_candle_count 太小或历史不足）",
@@ -767,7 +773,56 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             logger.exception("行情状态列生成出错（按未知处理）：%s", pair)
             df["regime"] = float("nan")
             df["regime_vol"] = float("nan")
-        return self._add_asset_column(df, pair)
+        return self._add_breadth_column(self._add_asset_column(df, pair), pair)
+
+    def _add_breadth_column(self, df: DataFrame, pair: str) -> DataFrame:
+        """v2.49（A7）：regime_breadth 列（1 broad_up / 0 mixed / -1 broad_down / NaN 未知），D 日日线收盘后才生效。
+        范围是白名单里和这个交易对同一类别（加密货币 / 美股永续…）的交易对。breadth.combine 打开时改写 regime。"""
+        df["regime_breadth"] = float("nan")
+        if not pair:
+            return df
+        try:
+            tab = self.regime_breadth_daily(pair, df["date"].iloc[-1] if len(df) else None)
+            if tab is None or tab.empty:
+                self._regime_warn(f"breadth_nodata:{self.position_class(pair)}", "市场广度：%s 类别取不到日线，regime_breadth 为未知",
+                                  self.position_class(pair))
+                return df
+            df["regime_breadth"] = RG.align(df["date"], tab, self.timeframe)
+            if self.regime_settings()["breadth"]["combine"] and "regime" in df:
+                df["regime"] = RG.combine_breadth(df["regime"].to_numpy(), df["regime_breadth"].to_numpy())
+        except Exception:                                   # noqa: BLE001
+            logger.exception("市场广度列生成出错（按未知处理）：%s", pair)
+            df["regime_breadth"] = float("nan")
+        return df
+
+    def regime_breadth_daily(self, pair: str, asof=None) -> DataFrame | None:
+        """v2.49：pair 所在类别的日线市场广度。按（类别、成员、asof 所在的日期）缓存：白名单有几百个交易对时，
+        每个交易对都重新取一遍全类别日线代价太大，所以同一天、同一批成员只算一次（日线一天只变一次）。"""
+        st = self.regime_settings()
+        cls = self.position_class(pair)
+        try:
+            wl = list(self.dp.current_whitelist())
+        except Exception:                                   # noqa: BLE001
+            wl = []
+        members = tuple(sorted({p for p in [*wl, pair] if self.position_class(p) == cls}))
+        day = str(pd.Timestamp(asof).floor("D")) if asof is not None else ""
+        key = (cls, members, day, json.dumps([st["asset"], st["breadth"]], sort_keys=True))
+        cache = getattr(self, "_breadth_cache", None)
+        if cache is None:
+            cache = self._breadth_cache = {}
+        if key not in cache:
+            daily = {}
+            for p in members:
+                try:
+                    d = self.dp.get_pair_dataframe(p, "1d")
+                except Exception:                           # noqa: BLE001
+                    d = None
+                if d is not None and not d.empty:
+                    daily[p] = d
+            for k in [k for k in cache if k[0] == cls]:
+                del cache[k]
+            cache[key] = RG.daily_breadth(daily, st) if daily else None
+        return cache[key]
 
     def regime_vol_daily(self, ref: str) -> DataFrame | None:
         """v2.46：参考标的的日线波动状态（按最后一根日线缓存）。取不到日线时返回 None。"""
