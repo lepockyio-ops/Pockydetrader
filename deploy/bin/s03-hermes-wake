@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v2.42：唤醒 Hermes 版的 S03 agent（一个 agent + 普通子 agent）。安装到 /usr/local/lib/s03/s03-hermes-wake。
+"""v2.42 / v2.43：唤醒 Hermes 版的 S03 主 agent（只调度，任务交给角色子 agent）。安装到 /usr/local/lib/s03/s03-hermes-wake。
 
   s03-hermes-wake <任务类型> <消息>         任务类型：s03-ops / s03-analyst / s03-review / s03-research
   s03-hermes-wake <任务类型> @<文件>        消息从文件读（告警队列用）
@@ -19,7 +19,8 @@ MAX_SEND = 3500
 
 
 def build_prompt(role: str, msg: str) -> str:
-    return f"任务类型：{role}\n按 AGENTS.md 里“任务类型：{role}”一节和所有任务都适用的规则处理。\n\n{msg[:MAX_MSG]}"
+    return (f"任务类型：{role}\n你是调度者：按 AGENTS.md 的固定流程，读 roles/{role}.md 全文作为 context，"
+            f"用 delegate_task 交给一个 {role} 子 agent 完成，自己不执行命令。\n\n{msg[:MAX_MSG]}")
 
 
 def hermes_cmd(env: dict, *args: str) -> list[str]:

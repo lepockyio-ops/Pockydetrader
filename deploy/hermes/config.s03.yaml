@@ -1,4 +1,4 @@
-# Hermes Agent 配置片段（S03，v2.42）：合并进 profile s03 的 config.yaml 后运行 hermes doctor。
+# Hermes Agent 配置片段（S03，v2.43）：合并进 profile s03 的 config.yaml 后运行 hermes doctor。
 # 键名来自 hermesagent.com 文档（2026-12-12 查阅：security、delegation、tools、configuration、skills）；标了“核对”的请按你的版本确认。
 # 本文件不含任何密钥。模型与提供商用 hermes model / hermes config set 设置。
 
@@ -43,7 +43,8 @@ approvals:
     - "crontab*"
 
 delegation:
-  max_concurrent_children: 4     # 研究矩阵最多 4 格并行（与 OpenClaw 版相同）
-  max_spawn_depth: 1             # 只嵌套 1 层
-  orchestrator_enabled: false    # 子 agent 不能再派生
+  # v2.43：主 agent 只调度 → 角色子 agent（第 1 层）→ 研究的单格回测、复盘的阅读子 agent（第 2 层，叶子，不能再派生）
+  max_concurrent_children: 4     # 每次最多 4 个并行（与 OpenClaw 版相同，示例值）
+  max_spawn_depth: 2
+  orchestrator_enabled: true     # 第 1 层的角色子 agent 可以派生叶子；运维和告警角色按 roles/ 的规则不派生
   child_timeout_seconds: 1800

@@ -54,6 +54,7 @@ def test_wake_runs_oneshot_with_limited_toolsets(tmp_path):
     assert cmd[cmd.index("--toolsets") + 1] == "terminal,file,delegation,skills,todo"   # 不开 web / browser / messaging
     assert cmd[-2:] == ["--query-file", "-"] and kw["cwd"] == str(tmp_path)              # 消息走标准输入，不经过 shell
     assert kw["input"].startswith("任务类型：s03-ops\n") and "每日例行" in kw["input"]
+    assert "delegate_task" in kw["input"] and "roles/s03-ops.md" in kw["input"]       # v2.43：主 agent 只调度
     send = run.calls[1][0]
     assert send[3:6] == ["send", "--to", "telegram"] and "日报" in send[-1]
 
@@ -123,17 +124,20 @@ def test_hermes_config_snippet():
     assert {"freqtrade trade*", "*forceenter*", "*forceexit*", "*/etc/s03*", "*--by human*"} <= set(deny)
     assert cfg["approvals"]["single_query_mode"] == cfg["approvals"]["cron_mode"] == "deny"
     assert {"web", "browser", "messaging", "cronjob"} <= set(cfg["agent"]["disabled_toolsets"])
-    d = cfg["delegation"]
-    assert d["max_spawn_depth"] == 1 and d["max_concurrent_children"] == 4 and d["orchestrator_enabled"] is False
+    d = cfg["delegation"]                                                               # v2.43：主 → 角色子 agent → 叶子
+    assert d["max_spawn_depth"] == 2 and d["max_concurrent_children"] == 4 and d["orchestrator_enabled"] is True
 
 
-def test_hermes_agents_md_covers_every_role_and_skill():
+def test_hermes_dispatcher_and_role_templates():
     md = (H / "AGENTS.md").read_text("utf-8")
-    for role, skill in (("s03-ops", "s03ft-ops"), ("s03-analyst", "s03ft-alert"),
-                        ("s03-research", "s03ft-research"), ("s03-review", "s03ft-review")):
-        assert f"任务类型：{role}" in md and f"`{skill}`" in md
+    assert "调度者" in md and "delegate_task" in md and "不要自己接手" in md and "不是权限边界" in md
+    for role, skill, spawn in (("s03-ops", "s03ft-ops", False), ("s03-analyst", "s03ft-alert", False),
+                               ("s03-research", "s03ft-research", True), ("s03-review", "s03ft-review", True)):
+        assert f"`{role}`" in md and f"roles/{role}.md" in md and f"`{skill}`" in md
         assert any((ROOT / "deploy/openclaw/workspaces").glob(f"*/skills/{skill}/SKILL.md"))
-    assert "approved" in md and "freqtrade trade" in md and "不是权限边界" in md
+        r = (H / "roles" / f"{role}.md").read_text("utf-8")
+        assert f"`{skill}`" in r and "approved" in r and "freqtrade trade" in r
+        assert ("delegate_task" in r) is spawn and (("不能**再派生" in r) is (not spawn))
     assert set(wake.ROLES) == {"s03-ops", "s03-analyst", "s03-research", "s03-review"}
 
 
@@ -143,18 +147,19 @@ def test_install_hermes_and_switch_back(tmp_path):
     fr = tmp_path / "root"
     inst = lambda *a: subprocess.run(["bash", str(ROOT / "deploy/install.sh"), "--prefix", str(fr), *a],  # noqa: E731
                                      capture_output=True, text=True)
-    r = inst("--agent", "hermes")
+    r = inst()                                                                          # v2.43：默认就是 Hermes
     assert r.returncode == 0, r.stderr[-2000:]
     sd = fr / "etc/systemd/system"
     for u in ("s03-wake-daily.service", "s03-wake-weekly.service", "s03-notify-ops@.service"):
         t = (sd / f"{u}.d/hermes.conf").read_text("utf-8")
         assert "@AGENT" not in t and "User=hermes" in t and "s03-hermes-wake" in t
     assert (sd / "s03-hermes-alerts.path").exists() and (fr / "srv/s03-agent/AGENTS.md").exists()
+    assert {p.name for p in (fr / "srv/s03-agent/roles").glob("*.md")} == {f"{r}.md" for r in wake.ROLES}
     assert (fr / "usr/local/share/s03/hermes-skills/s03ft-ops/SKILL.md").exists()
     assert (fr / "etc/s03/hermes.env").exists() and (fr / "etc/s03/hermes-templates/config.s03.yaml").exists()
     assert not (fr / "home/hermes/.openclaw").exists()
     assert inst("--agent", "nope").returncode == 2
-    r = inst()                                                                          # 切回 OpenClaw
+    r = inst("--agent", "openclaw")                                                    # 切回 OpenClaw
     assert r.returncode == 0, r.stderr[-2000:]
     assert not (sd / "s03-wake-daily.service.d/hermes.conf").exists() and not (sd / "s03-hermes-alerts.path").exists()
     assert (fr / "home/openclaw/.openclaw/workspace-s03-ops/AGENTS.md").exists()

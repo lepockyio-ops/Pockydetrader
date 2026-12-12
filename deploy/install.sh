@@ -4,18 +4,18 @@
 #   sudo bash deploy/install.sh [--agent openclaw|hermes] [--agent-user <用户>] [--with-news] [--prefix /tmp/fakeroot]
 #
 # 做的事：建用户与目录 → 安装 freqtrade 2026.11 与 s03ft → 生成配置与随机 token（只在文件不存在时）
-#        → 安装 systemd、sudoers、小工具 → 放置 4 个 OpenClaw agent 的工作区与技能 → enable 定时器 → 自检
-# 不做的事：不填交易所 API Key、不启动 freqtrade、不改 dry_run、不修改你的 OpenClaw 主配置。
+#        → 安装 systemd、sudoers、小工具 → 放置 agent 的规则、角色模板与技能（默认 Hermes） → enable 定时器 → 自检
+# 不做的事：不填交易所 API Key、不启动 freqtrade、不改 dry_run、不修改你的 Hermes / OpenClaw 主配置。
 # --with-news：启用新闻采集（Odaily 每 5 分钟；存档 + 按币种的事件守卫，只收紧）和 EQN 事件触发扫描。都不需要密钥。
 # v2.41（用户决定 2026-12-11）：删除 --with-vibe-trading 与 --with-blockbeats（Vibe-Trading、BlockBeats 不再接入）。
-# --agent hermes（v2.42）：改用 Hermes Agent，一个 agent + 普通子 agent（默认仍是 OpenClaw 的 4 个 agent）。
+# --agent hermes（默认，v2.43 起）：Hermes Agent，主 agent 只调度，4 个角色各由一个子 agent 完成；--agent openclaw：OpenClaw 的 4 个独立 agent。
 #   唤醒改为 s03-hermes-wake（systemd drop-in），告警走文件队列 /var/lib/s03-agent-alerts；不修改你的 Hermes 主配置，
 #   配置片段放在 /etc/s03/hermes-templates/。--agent-user 默认 openclaw / hermes（--openclaw-user 是旧写法，仍可用）。
 # --prefix 只用于测试：把所有文件装到一个假根目录，跳过建用户、chown、systemctl、visudo。
 set -euo pipefail
 
 OC_USER=""
-AGENT="openclaw"
+AGENT="hermes"                                 # v2.43（用户决定 2026-12-12）：默认改为 Hermes；OpenClaw 用 --agent openclaw
 PREFIX=""
 WITH_NEWS=0
 while [[ $# -gt 0 ]]; do
@@ -38,7 +38,9 @@ fake() { [[ -n "$PREFIX" ]]; }
 
 if ! fake && [[ $EUID -ne 0 ]]; then echo "请用 root 运行（sudo bash deploy/install.sh）"; exit 1; fi
 if ! fake && ! id "$OC_USER" >/dev/null 2>&1; then
-  echo "找不到 agent 用户 $OC_USER：请先按 ${AGENT} 官方方式安装，或用 --agent-user 指定"; exit 1
+  echo "找不到 agent 用户 $OC_USER：请先按 ${AGENT} 官方方式安装，或用 --agent-user 指定"
+  [[ $AGENT == hermes ]] && echo "（v2.43 起默认是 Hermes；已经用 OpenClaw 部署的服务器，重跑时加 --agent openclaw）"
+  exit 1
 fi
 OC_HOME="$R/home/$OC_USER"
 fake || OC_HOME="$(getent passwd "$OC_USER" | cut -d: -f6)"
@@ -177,6 +179,8 @@ else
   # 规则与技能都由 root 拥有，agent 只读，不能改自己的规则
   install -d -m 0755 "$R/srv/s03-agent" "$R/usr/local/share/s03/hermes-skills"
   install -m 0644 "$H/AGENTS.md" "$R/srv/s03-agent/AGENTS.md"
+  install -d -m 0755 "$R/srv/s03-agent/roles"
+  install -m 0644 "$H"/roles/*.md "$R/srv/s03-agent/roles/"
   for a in s03-ops s03-analyst s03-research s03-review; do
     for sk in "$W/$a/skills"/*; do install -D -m 0644 "$sk/SKILL.md" "$R/usr/local/share/s03/hermes-skills/$(basename "$sk")/SKILL.md"; done
   done
