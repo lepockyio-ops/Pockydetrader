@@ -301,7 +301,6 @@ def test_three_pending_orders_cannot_exceed_open_risk():
     data = {p: d1.assign(close=100 * np.exp(np.cumsum(r.normal(0, 0.02, 40)))) for p, r in rng.items()}
     s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: data[p], current_whitelist=lambda: [],
                            runmode=SimpleNamespace(value="dry_run"))
-    assert s._corr_ok("BTC/USDT:USDT", [first])                             # 相关性不是拒绝原因
     assert abs(s._open_risk([first]) - amount * 1.0) < 1e-9
     half = real_trade("pending", qty=amount / 4, enter_tag=tag(99.0), pair="ETH/USDT:USDT")
     s2 = strat(params, open_trades=[half])
@@ -312,7 +311,6 @@ def test_three_pending_orders_cannot_exceed_open_risk():
     data["SOL/USDT:USDT"] = d1.assign(close=100 * np.exp(np.cumsum(np.random.default_rng(9).normal(0, 0.02, 40))))
     s3.dp = s.dp
     assert s3._open_risk([first, second]) + amount * 1.0 > EQUITY * 0.015    # 两笔挂单 147 + 第三笔 73.5 > 150
-    assert s3._corr_ok("BTC/USDT:USDT", [first, second])
     assert s3.confirm_trade_entry("BTC/USDT:USDT", "limit", amount, 100.0, "GTC", NOW, tag(99.0), "long") is False
 
 
@@ -331,17 +329,13 @@ def test_partial_fill_cancels_the_rest_so_the_stop_can_be_placed():
     assert sp is not None and abs(q.amount * (100.0 - sp)) <= EQUITY * 0.005 * 1.05
 
 
-def test_correlation_check_rejects_when_daily_data_is_missing():
-    """审查 P1：日线缺失时旧实现直接跳过相关性检查。现在拒绝，并在 informative_pairs 里固定订阅日线。"""
-    s = strat(open_trades=[real_trade("filled", enter_tag=tag(99.0), stop_px=99.0)])
-    s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: pd.DataFrame(), current_whitelist=lambda: ["BTC/USDT:USDT"],
-                           runmode=SimpleNamespace(value="dry_run"))
-    assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, tag(99.0), "long") is False
-    assert s.informative_pairs() == [("BTC/USDT:USDT", "1d")]
-    same = pd.DataFrame({"date": pd.date_range("2026-09-01", periods=40, freq="D", tz="UTC"),
-                         "close": [100 * 1.01 ** i * (1 + 0.02 * (i % 2)) for i in range(40)]})
-    s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: same, runmode=SimpleNamespace(value="dry_run"))
-    assert s.confirm_trade_entry("BTC/USDT:USDT", "limit", 1, 100.0, "GTC", NOW, tag(99.0), "long") is False  # 相关 = 1
+def test_daily_data_still_subscribed_for_beta():
+    """v2.45 删除相关性检查后，日线仍固定订阅：净敞口按 β 折算要用（缺日线时 β 按 1，不会因此拒绝）。"""
+    s = strat(open_trades=[real_trade("filled", enter_tag=tag(99.0), stop_px=99.0, pair="ETH/USDT:USDT")])
+    s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: pd.DataFrame(),
+                           current_whitelist=lambda: ["ETH/USDT:USDT"], runmode=SimpleNamespace(value="dry_run"))
+    assert s.informative_pairs() == [("ETH/USDT:USDT", "1d"), ("BTC/USDT:USDT", "1d")]
+    assert s._beta("ETH/USDT:USDT", NOW) == 1.0
 
 
 def test_take_profit_tolerates_contract_rounding():
@@ -606,14 +600,15 @@ def test_short_take_profit_triggers_below_entry():
         S.take_profit_legs = F.FrameworkStrategy.take_profit_legs
 
 
-def test_correlation_is_direction_aware():
-    d1 = pd.DataFrame({"date": pd.date_range("2026-09-01", periods=40, freq="D", tz="UTC"),
-                       "close": [100 * 1.01 ** i * (1 + 0.02 * (i % 2)) for i in range(40)]})
-    held_long = real_trade("filled", enter_tag=tag(99.0), stop_px=99.0, pair="ETH/USDT:USDT")
-    s = strat(open_trades=[held_long])
-    s.dp = SimpleNamespace(get_pair_dataframe=lambda p, tf: d1, runmode=SimpleNamespace(value="dry_run"))
-    assert s._corr_ok("BTC/USDT:USDT", [held_long], is_short=False) is False   # 同向、相关 = 1：同一笔风险
-    assert s._corr_ok("BTC/USDT:USDT", [held_long], is_short=True) is True     # 反向：对冲，不拒绝（风险仍相加）
+def test_corr_threshold_removed_v245():
+    """v2.45：相关性限制已删除。已部署配置里的 null 照常启动；写了数值就拒绝，免得以为它还在生效。"""
+    assert "corr_threshold" not in F.FW_DEFAULTS and "corr_threshold" not in F.LIMIT_KEYS
+    assert F.config_limits({"fw_limits": {"risk_per_trade": 0.004, "corr_threshold": None}}) == {"risk_per_trade": 0.004}
+    with pytest.raises(ValueError, match="v2.45"):
+        F.config_limits({"fw_limits": {"corr_threshold": 0.8}})
+    assert any("v2.45" in p for p in F.limits_problems({**F.FW_DEFAULTS, "risk_per_trade": 0.004,
+                                                          "max_open_risk": 0.02, "corr_threshold": 0.8}))
+    assert not hasattr(F.FrameworkStrategy, "_corr_ok")
 
 
 @pytest.mark.parametrize("config,side,pair,ok", [

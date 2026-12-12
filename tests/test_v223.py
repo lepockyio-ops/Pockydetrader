@@ -66,13 +66,11 @@ def test_config_limits_validation_and_priority():
     bad = {**F.FW_DEFAULTS, "risk_per_trade": 0.02, "max_open_risk": 0.01}
     assert any("小于" in p for p in F.limits_problems(bad))
     assert F.limits_problems({**F.FW_DEFAULTS, "risk_per_trade": 1.5}) != []
-    assert F.limits_problems({**F.FW_DEFAULTS, "corr_threshold": 0}) != []
     assert F.limits_problems({**F.FW_DEFAULTS, "max_hold_days": -1}) != []
 
 
-def test_correlation_and_max_hold_off_when_null():
-    s = strat(params={"corr_threshold": None, "max_hold_days": None})
-    assert s._corr_ok("BTC/USDT:USDT", [FakeTrade(tag(99.0), 100.0, 1.0, pair="ETH/USDT:USDT")]) is True
+def test_max_hold_off_when_null():
+    s = strat(params={"max_hold_days": None})
     t = FakeTrade(tag(99.0), 100.0, 1.0)
     t.open_date_utc = NOW - timedelta(days=400)
     t.is_short = False

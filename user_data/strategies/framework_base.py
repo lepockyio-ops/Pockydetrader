@@ -19,10 +19,10 @@
   - 方向（v2.13）：多单与空单都支持；配置里的 fw_trade_direction（both / long / short）与 fw_pair_directions（按交易对覆盖）
     决定允许哪个方向，不允许的信号在生成时就被清掉、下单前再查一次；
   - 仓位：单笔风险 = 权益 × risk_per_trade（含往返成本与资金费预留）；名义价值 ≤ 1 倍权益；
-    v2.23：risk_per_trade 与 max_open_risk 没有默认值，必须在配置 fw_limits 设定；corr_threshold、max_hold_days 默认关闭；
+    v2.23：risk_per_trade 与 max_open_risk 没有默认值，必须在配置 fw_limits 设定；max_hold_days 默认关闭（v2.45 删除 corr_threshold）；
   - 杠杆：强平距离 ≥ liq_to_stop_multiple × 止损距离，且 ≤ max_position_leverage 与交易所上限；
   - 入场前检查：新闻守卫（v2.25 含宏观发布窗口；官方事件日历守卫 v2.37 已删除）、
-    总在险风险 ≤ max_open_risk、与已持仓相关性 ≤ corr_threshold。检查本身出错一律拒绝入场；
+    总在险风险 ≤ max_open_risk、同方向净敞口 ≤ max_net_exposure_r。检查本身出错一律拒绝入场；
   - 交易所端止损（按绝对价格）、最长持有天数、Protections（连亏暂停、日/周故障保护、冷却）；
   - 资产类别（v2.14，fw_assets.py）：配置 fw_asset_classes 把交易对归到某个类别（例如 us_equity），按交易日历限制开仓时段、
     收盘 / 长假 / 个股事件前平仓，并用只能更严格的参数覆盖风险设置；交易所标为 TradFi 却没声明的合约拒绝入场。
@@ -59,10 +59,10 @@ logger = logging.getLogger(__name__)
 # ============================================================== 框架参数（示例值）
 FW_DEFAULTS = {
     # v2.23：以下四项不再有内置默认值（None）。单笔风险与总在险风险必须由你在配置 fw_limits 里设定，没设定拒绝启动；
-    # 相关性检查与最长持仓默认关闭，设定了才生效。见 LIMIT_KEYS / limits_problems()。
+    # 最长持仓默认关闭，设定了才生效。见 LIMIT_KEYS / limits_problems()。
+    # v2.45（用户决定 2026-12-12）：删除相关性限制 corr_threshold，同方向风险由按 β 折算的净敞口 max_net_exposure_r 管。
     "risk_per_trade": None,
     "max_open_risk": None,
-    "corr_threshold": None,
     "max_position_leverage": 30,
     "liq_to_stop_multiple": 3.0,
     "round_trip_cost": 2 * (0.0005 + 0.0003),       # 每边约 0.05% 手续费 + 0.03% 滑点（以你账户实际费率为准）
@@ -117,7 +117,9 @@ FW_DEFAULTS = {
 }
 
 # v2.23：用户在 freqtrade 配置里设定的限制（"fw_limits": {...}），优先级高于策略的 framework_params。
-LIMIT_KEYS = ("risk_per_trade", "max_open_risk", "corr_threshold", "max_hold_days", "max_positions", "max_net_exposure_r")
+LIMIT_KEYS = ("risk_per_trade", "max_open_risk", "max_hold_days", "max_positions", "max_net_exposure_r")
+# v2.45 删除的字段：已部署的配置里写着 null 时忽略（不必改配置就能升级）；写了数值就拒绝启动，免得你以为它还在生效
+REMOVED_LIMIT_KEYS = {"corr_threshold": "v2.45 已删除相关性限制（同方向风险由 max_net_exposure_r 管）：从 fw_limits 删掉这一项"}
 REQUIRED_LIMITS = ("risk_per_trade", "max_open_risk")
 
 
@@ -126,7 +128,10 @@ def config_limits(config: dict) -> dict:
     raw = (config or {}).get("fw_limits") or {}
     if not isinstance(raw, dict):
         raise ValueError("fw_limits 必须是对象")
-    unknown = set(raw) - set(LIMIT_KEYS) - {"_说明"}
+    for k, why in REMOVED_LIMIT_KEYS.items():
+        if raw.get(k) is not None:
+            raise ValueError(f"fw_limits.{k} = {raw[k]!r}：{why}")
+    unknown = set(raw) - set(LIMIT_KEYS) - set(REMOVED_LIMIT_KEYS) - {"_说明"}
     if unknown:
         raise ValueError(f"fw_limits 含未知字段：{sorted(unknown)}；可用：{list(LIMIT_KEYS)}")
     out = {k: raw[k] for k in LIMIT_KEYS if raw.get(k) is not None}
@@ -136,7 +141,7 @@ def config_limits(config: dict) -> dict:
 
 
 def limits_problems(fw: dict) -> list[str]:
-    """单笔风险、总在险风险必须设定且在 (0, 1) 之间，总在险 ≥ 单笔；相关性阈值 (0, 1]；最长持仓 > 0 天。"""
+    """单笔风险、总在险风险必须设定且在 (0, 1) 之间，总在险 ≥ 单笔；最长持仓 > 0 天。"""
     probs = []
     for k in REQUIRED_LIMITS:
         v = fw.get(k)
@@ -147,9 +152,9 @@ def limits_problems(fw: dict) -> list[str]:
     rp, mo = fw.get("risk_per_trade"), fw.get("max_open_risk")
     if not probs and float(mo) < float(rp):
         probs.append(f"max_open_risk {mo} 小于 risk_per_trade {rp}：一笔都开不了")
-    c = fw.get("corr_threshold")
-    if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float)) or not (0 < float(c) <= 1)):
-        probs.append(f"corr_threshold = {c!r} 无效：0 到 1 之间，或 null 关闭")
+    for k, why in REMOVED_LIMIT_KEYS.items():                # 策略的 framework_params 里还写着数值
+        if fw.get(k) is not None:
+            probs.append(f"{k} = {fw[k]!r}：{why}")
     mp = fw.get("max_positions")
     if mp is not None:
         if not isinstance(mp, dict):
@@ -1380,9 +1385,6 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             return False
         if open_risk + new_risk > equity * self.fw["max_open_risk"] * self.risk_scale(current_time)[0] * 1.0001:
             return False
-        others = [t for t in open_trades if t.pair != pair]
-        if others and not self._corr_ok(pair, others, short, current_time):
-            return False
         return True
 
     @staticmethod
@@ -1579,7 +1581,7 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         return stuck
 
     def informative_pairs(self):
-        """相关性检查需要白名单全部交易对的日线：在这里固定订阅（实盘 dp 只返回订阅过的数据）。
+        """净敞口按 β 折算需要白名单全部交易对和 BTC 的日线：在这里固定订阅（实盘 dp 只返回订阅过的数据）。
         子类覆盖 informative_pairs 时要把 super().informative_pairs() 加进去。"""
         try:
             pairs = self.dp.current_whitelist()
@@ -1600,29 +1602,6 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             return None
         n = sum(1 for t in open_trades if t.pair != pair and self.position_class(t.pair) == cls)
         return f"{cls} 已有 {n} 笔持仓或挂单（上限 {cap}）" if n >= int(cap) else None
-
-    def _corr_ok(self, pair: str, others, is_short: bool = False, now: datetime | None = None) -> bool:
-        """与已持仓或挂单是不是同一笔风险（30 日日收益相关系数）：同方向时相关系数 > corr_threshold 拒绝；
-        反方向时相关系数 < −corr_threshold 拒绝（例如做空 A、做多与 A 强负相关的 B，等于同向下注；v2.13）。
-        反方向且强正相关（对冲）不拒绝，但总在险风险仍按两笔相加计算（偏保守）。
-        日线缺失、不足 31 根或算不出相关系数时也拒绝（v2.5 及以前会直接跳过检查）。
-        v2.23：corr_threshold 默认关闭（None），设定了才检查。"""
-        if self.fw_for(pair).get("corr_threshold") is None:
-            return True
-        rets = {}
-        for p in [pair] + [t.pair for t in others]:
-            r = self._daily_returns(p, now)                 # v2.29：回测里只用当时已收盘的日线（以前取的是全部数据的最后 31 天）
-            if r is None:
-                logger.info("相关性检查缺少 %s 的日线，拒绝入场：%s", p, pair)
-                return False
-            rets[p] = r
-        rets = pd.DataFrame(rets)
-        for t in others:
-            c = rets[pair].corr(rets[t.pair])
-            same = bool(getattr(t, "is_short", False)) == bool(is_short)
-            if c != c or (c if same else -c) > self.fw["corr_threshold"]:
-                return False
-        return True
 
     # ---------------------------------------------------------- 成交后：按计划绑定止损（成交、部分成交、重启后都走这里）
     def _bind_stop(self, trade) -> float | None:
