@@ -28,9 +28,10 @@
 
 **你是 AI agent？** 先读 [`AGENTS.md`](AGENTS.md)。要运营这个框架，先读下面的“交给 agent 运营”。
 
-### 交给 agent 运营（默认 Hermes，v2.43）
+### 交给 agent 运营（默认 Hermes，v2.44）
 
-默认用 [Hermes Agent](https://hermesagent.com/docs)。**一个主 agent 只调度，不干活；4 个角色各由一个子 agent 完成**，不要让一个 agent 包办所有工作：
+默认用 [Hermes Agent](https://hermesagent.com/docs)，而且**直接用你已经装好、配置好的那个 Hermes agent**：不新建系统账号，不新建 profile。
+**一个主 agent 只调度，不干活；4 个角色各由一个子 agent 完成**，不要让一个 agent 包办所有工作：
 
 | 唤醒来源 | 任务类型 | 交给哪个子 agent | 它能做的事 | 还能再派生 |
 |---|---|---|---|---|
@@ -44,13 +45,15 @@
 角色模板在 [`deploy/hermes/roles/`](deploy/hermes/roles/)，Hermes 配置片段（子 agent 最多 4 个并行、2 层）在 [`deploy/hermes/config.s03.yaml`](deploy/hermes/config.s03.yaml)。
 
 ```bash
-sudo bash deploy/install.sh [--with-news]          # 默认 --agent hermes --agent-user hermes；不覆盖已有密钥与配置
-sudo -u hermes hermes profile create s03            # 再把 /etc/s03/hermes-templates/config.s03.yaml 合并进 profile s03 的 config.yaml
-sudo -u hermes hermes -p s03 doctor
+# 用你平时运行 Hermes 的账号执行（--agent-user 默认就是这个账号）；不覆盖已有密钥与配置
+sudo bash deploy/install.sh [--with-news]
+cp ~/.hermes/config.yaml ~/.hermes/config.yaml.bak   # 再把 /etc/s03/hermes-templates/config.s03.yaml 的几项追加进 ~/.hermes/config.yaml
+hermes doctor
 ```
 
 要知道的代价：Hermes 的子 agent 继承主 agent 的全部工具，也没有命令白名单，所以“角色分工”是规则，不是权限边界。
 真正的边界是 sudoers、读不到 `/etc/s03`、命令黑名单、交易所端止损和总开关。详细步骤和与 OpenClaw 版的对比见 [`deploy/hermes/README.md`](deploy/hermes/README.md)。
+这个账号原有的 sudo 权限会原样带给 agent：如果它能 sudo 任意命令，agent 就能绕过 sudoers、读到 `/etc/s03` 的密钥，安装时会打印警告。
 要用 OpenClaw 的 4 个独立 agent（每个 agent 各自的权限），安装时加 `--agent openclaw`，见 [`OPENCLAW.md`](OPENCLAW.md)。
 
 ---
@@ -168,7 +171,7 @@ flowchart TB
 | freqtrade | 2026.11（`pip install -e ".[trade]"` 会安装） | 是 |
 | 网络 | 能访问交易所 API。访问不了 Binance 时，本地试跑用 `user_data/config-test-okx.json`（OKX 公开数据） | 是 |
 | 交易所 API Key | 只勾选“读取”和“合约交易”，**不开提现**，限制服务器 IP；dry-run 阶段不需要 | 上线时 |
-| Hermes Agent（默认） | 按官方方式安装到专用用户 `hermes` | 部署时 |
+| Hermes Agent（默认） | 你已经装好、能正常对话的 Hermes（用你平时的账号，不用另建） | 部署时 |
 | OpenClaw（`--agent openclaw` 时） | 2026.10.8；需要 Node ≥ 24.22.1 或 ≥ 26.12.1 | 部署时 |
 
 **密钥规则**：交易所 Key 只放在服务器上 root 0600 的 `/etc/s03/ft-trader.env`。不写进仓库，也不贴进任何聊天（包括发给 AI）。
@@ -199,7 +202,7 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | `/etc/s03/testnet-<交易所>.env` 或 `~/.config/s03/testnet-<交易所>.env` | 官方模拟盘凭据，权限 600 | 只能是你 |
 | `/etc/s03/heartbeat.env` | 外部心跳地址 | 你 |
 | `monitor/monitor.toml`（由 `monitor.example.toml` 复制） | 告警阈值、重点盯行情的交易对（止损缺失、部分成交等持仓类告警覆盖全部持仓） | 你 |
-| Hermes 配置（合并 `/etc/s03/hermes-templates/config.s03.yaml`）、`/etc/s03/hermes.env` | 模型、结果发到哪里 | 你 |
+| Hermes 配置（把 `/etc/s03/hermes-templates/config.s03.yaml` 的几项追加进你的 `~/.hermes/config.yaml`）、`/etc/s03/hermes.env` | 模型、结果发到哪里 | 你 |
 | OpenClaw 配置（`--agent openclaw` 时合并 `deploy/openclaw/openclaw.s03.json5`） | hooks token、模型 id | 你 |
 
 **交易对范围**：配置的 `pairlists` 决定，freqtrade 运行时每 30–60 分钟重新计算。
@@ -667,15 +670,15 @@ critical 告警总是转给 agent（Hermes 走告警队列 `[agent_spool]`，Ope
 ### 部署到服务器、交给 agent 运营（默认 Hermes）
 
 ```bash
-sudo bash deploy/install.sh [--with-news]                        # 默认 Hermes；可重复运行；不覆盖已有密钥与配置
+sudo bash deploy/install.sh [--with-news]                        # 默认 Hermes，用你当前账号已装好的 agent；可重复运行；不覆盖已有密钥与配置
 sudo editor /etc/s03/ft-trader.env                                  # 交易所 API Key（不开提现、限制 IP）
 sudo editor /etc/s03/ft-config.json                                 # 确认 strategy、fw_limits 等交易条件
-sudo -u hermes hermes profile create s03                            # 合并 /etc/s03/hermes-templates/config.s03.yaml，设置模型
-sudo -u hermes hermes -p s03 doctor
+cp ~/.hermes/config.yaml ~/.hermes/config.yaml.bak                 # 追加 /etc/s03/hermes-templates/config.s03.yaml 的几项（不删原有设置）
+hermes doctor
 sudo editor /etc/s03/hermes.env                                     # S03_HERMES_DELIVER：结果发到哪里
 sudo editor /etc/s03/monitor.toml                                   # [agent_spool] enabled = true
 sudo systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade      # 首次启动由你执行
-sudo -u hermes s03ft doctor
+s03ft doctor
 ```
 
 用 OpenClaw：`install.sh --agent openclaw`，再合并 `/etc/s03/openclaw-templates/openclaw.s03.json5`、导入 `exec-approvals.s03.json`（见 `OPENCLAW.md`）。
@@ -756,7 +759,7 @@ Vibe-Trading 已在 v2.41 删除（用户决定 2026-12-11）：它的因子库�
 | 统计结论总是“证据不足” | 笔数不足、没登记样本外段、缺压力方案或数据缺口；按报告里的缺项补齐，不要降低门槛 |
 | `s03ft doctor` 提示配置写了 timeframe | 删掉配置里的 `timeframe`：周期只由策略决定 |
 | `openclaw` 提示 Node 版本不支持 | 需要 Node ≥ 24.22.1 或 ≥ 26.12.1 |
-| Hermes 主 agent 自己执行了命令、没有派子 agent | 检查 `/srv/s03-agent/AGENTS.md` 和 `roles/` 是否装好、唤醒消息第一行是否是“任务类型：…”；`delegation` 是否合并进 profile 的 config.yaml |
+| Hermes 主 agent 自己执行了命令、没有派子 agent | 检查 `/srv/s03-agent/AGENTS.md` 和 `roles/` 是否装好、唤醒消息第一行是否是“任务类型：…”；`delegation` 是否追加进你的 `~/.hermes/config.yaml`；`/etc/s03/hermes.env` 的 `S03_HERMES_PROFILE` 是否留空 |
 
 ## 14. 文档地图
 

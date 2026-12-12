@@ -59,6 +59,24 @@ def test_wake_runs_oneshot_with_limited_toolsets(tmp_path):
     assert send[3:6] == ["send", "--to", "telegram"] and "日报" in send[-1]
 
 
+def test_wake_uses_existing_agent_by_default(tmp_path):
+    """v2.44：不填 profile = 用这个账号当前的 Hermes agent，不加 -p；~/.local/bin 里的 hermes 也能找到。"""
+    home = tmp_path / "home"
+    (home / ".local/bin").mkdir(parents=True)
+    hb = home / ".local/bin/hermes"
+    hb.write_text("#!/bin/sh\n"); hb.chmod(0o755)
+    run = FakeRun()
+    env = {"HOME": str(home), "PATH": "/usr/bin", "S03_HERMES_PROFILE": "", "S03_HERMES_WORKDIR": str(tmp_path)}
+    assert wake.main(["s03-ops", "每日例行"], env=env, run=run) == 0
+    cmd = run.calls[0][0]
+    assert cmd[0] == str(hb) and cmd[1] == "chat" and "-p" not in cmd
+    assert len(run.calls) == 1                                                          # 没填 DELIVER 不外发
+    run = FakeRun()
+    assert wake.main(["s03-ops", "x"], env={"S03_HERMES_BIN": "/opt/h/hermes", "S03_HERMES_WORKDIR": str(tmp_path)},
+                     run=run) == 0
+    assert run.calls[0][0][:2] == ["/opt/h/hermes", "chat"]
+
+
 def test_wake_rejects_unknown_role_and_does_not_send_on_failure(tmp_path):
     run = FakeRun(rc=1)
     assert wake.main(["root", "x"], env={}, run=run) == 2 and run.calls == []
@@ -123,7 +141,9 @@ def test_hermes_config_snippet():
     deny = cfg["approvals"]["deny"]
     assert {"freqtrade trade*", "*forceenter*", "*forceexit*", "*/etc/s03*", "*--by human*"} <= set(deny)
     assert cfg["approvals"]["single_query_mode"] == cfg["approvals"]["cron_mode"] == "deny"
-    assert {"web", "browser", "messaging", "cronjob"} <= set(cfg["agent"]["disabled_toolsets"])
+    assert "agent" not in cfg and "cwd" not in cfg["terminal"]                          # v2.44：不改你日常 agent 的工具和工作目录
+    assert cfg["terminal"]["backend"] == "local" and "sudo *" not in deny
+    assert cfg["skills"]["external_dirs"] == ["/usr/local/share/s03/hermes-skills"]
     d = cfg["delegation"]                                                               # v2.43：主 → 角色子 agent → 叶子
     assert d["max_spawn_depth"] == 2 and d["max_concurrent_children"] == 4 and d["orchestrator_enabled"] is True
 
@@ -145,19 +165,26 @@ def test_hermes_dispatcher_and_role_templates():
 @pytest.mark.skipif(shutil.which("bash") is None, reason="需要 bash")
 def test_install_hermes_and_switch_back(tmp_path):
     fr = tmp_path / "root"
-    inst = lambda *a: subprocess.run(["bash", str(ROOT / "deploy/install.sh"), "--prefix", str(fr), *a],  # noqa: E731
-                                     capture_output=True, text=True)
+    env = {**os.environ, "SUDO_USER": "pocky"}                                          # v2.44：默认用执行 sudo 的账号
+    inst = lambda *a, e=env: subprocess.run(["bash", str(ROOT / "deploy/install.sh"), "--prefix", str(fr), *a],  # noqa: E731
+                                            capture_output=True, text=True, env=e)
     r = inst()                                                                          # v2.43：默认就是 Hermes
     assert r.returncode == 0, r.stderr[-2000:]
     sd = fr / "etc/systemd/system"
     for u in ("s03-wake-daily.service", "s03-wake-weekly.service", "s03-notify-ops@.service"):
         t = (sd / f"{u}.d/hermes.conf").read_text("utf-8")
-        assert "@AGENT" not in t and "User=hermes" in t and "s03-hermes-wake" in t
+        assert "@AGENT" not in t and "User=pocky" in t and "Group=pocky" in t and "s03-hermes-wake" in t
     assert (sd / "s03-hermes-alerts.path").exists() and (fr / "srv/s03-agent/AGENTS.md").exists()
     assert {p.name for p in (fr / "srv/s03-agent/roles").glob("*.md")} == {f"{r}.md" for r in wake.ROLES}
     assert (fr / "usr/local/share/s03/hermes-skills/s03ft-ops/SKILL.md").exists()
+    assert "AGENTS.md" in (fr / "usr/local/share/s03/hermes-skills/s03-dispatch/SKILL.md").read_text("utf-8")
+    he = (fr / "etc/s03/hermes.env").read_text("utf-8")
+    assert "\nS03_HERMES_PROFILE=\n" in he and "\nS03_HERMES_BIN=hermes\n" in he             # 不新建 profile
+    assert inst(e={**env, "SUDO_USER": "root"}).returncode == 1                          # 不用 root 跑 Hermes
+    assert inst("--agent-user", "alice").returncode == 0
+    assert "User=alice" in (sd / "s03-wake-daily.service.d/hermes.conf").read_text("utf-8")
     assert (fr / "etc/s03/hermes.env").exists() and (fr / "etc/s03/hermes-templates/config.s03.yaml").exists()
-    assert not (fr / "home/hermes/.openclaw").exists()
+    assert not (fr / "home/pocky/.openclaw").exists() and not (fr / "home/hermes").exists()
     assert inst("--agent", "nope").returncode == 2
     r = inst("--agent", "openclaw")                                                    # 切回 OpenClaw
     assert r.returncode == 0, r.stderr[-2000:]

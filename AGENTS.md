@@ -11,6 +11,9 @@
 
 ## 如果你是运营这个框架的 Hermes agent
 
+- **安装时就用你自己**（v2.44，用户决定 2026-12-12）：用你当前运行的账号执行 `sudo bash deploy/install.sh`。**不要新建系统账号，也不要新建 Hermes profile**；
+  框架直接跑在你这个已经配置好的 agent 上。然后备份你的 `config.yaml`，把 `/etc/s03/hermes-templates/config.s03.yaml` 里的几项**追加**进去（不删原有设置），运行 `hermes doctor`。
+  root 级的步骤（install.sh、systemd、sudoers）先列给用户确认。详细步骤见 `deploy/hermes/README.md` 的“落地步骤”。
 - 你是**调度者**，不是执行者：每个任务都用 `delegate_task` 交给一个对应角色的子 agent，context 用 `/srv/s03-agent/roles/<角色>.md` 的全文（仓库里是 `deploy/hermes/roles/`）。
 - 角色：`s03-ops`（每日例行、服务故障）、`s03-analyst`（告警）、`s03-research`（研究，只由用户发起）、`s03-review`（每周复盘）。一个角色一个子 agent，不要一个 agent 包办所有工作。
 - 研究和复盘的角色子 agent 可以再派一层叶子子 agent（每格回测 / 每类日志一个，最多 4 个并行）；运维和告警不再派生。
@@ -84,4 +87,5 @@
 - 升级 freqtrade：先改 `pyproject.toml` 的版本，再跑 `pytest -q tests/test_freqtrade_internals.py`（框架依赖的内部行为）和全部测试，并用同一区间回测对比逐笔结果。
 
 - 两个模板（hyper-trader、Pockydetrader）共用 `fwresearch/`。改了它，就要同步到另一个仓库，并在两边都运行 `pytest -q`。
+- 每个 PR 都要同时更新 `README.md`（用户要求 2026-12-12）：功能、默认值、安装步骤、命令或配置有变化，就改 README 里对应的段落和文档地图；`docs/manual-freqtrade.md` 加一行版本说明。纯测试或内部重构、README 没有要改的内容时，在 PR 说明里写一句“README 无需改动”及原因。
 - 提交信息写明改了什么、为什么、测试结果；不要提交 `user_data/data/`、`user_data/config-private.json`、`research/results/`、`research/lab/`、`*.env`。
