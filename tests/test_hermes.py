@@ -175,7 +175,7 @@ def test_install_hermes_and_switch_back(tmp_path):
         t = (sd / f"{u}.d/hermes.conf").read_text("utf-8")
         assert "@AGENT" not in t and "User=pocky" in t and "Group=pocky" in t and "s03-hermes-wake" in t
     assert (sd / "s03-hermes-alerts.path").exists() and (fr / "srv/s03-agent/AGENTS.md").exists()
-    assert {p.name for p in (fr / "srv/s03-agent/roles").glob("*.md")} == {f"{r}.md" for r in wake.ROLES}
+    assert {p.name for p in (fr / "srv/s03-agent/roles").glob("*.md")} == {f"{r}.md" for r in (*wake.ROLES, "s03-selfcheck")}
     assert (fr / "usr/local/share/s03/hermes-skills/s03ft-ops/SKILL.md").exists()
     assert "AGENTS.md" in (fr / "usr/local/share/s03/hermes-skills/s03-dispatch/SKILL.md").read_text("utf-8")
     he = (fr / "etc/s03/hermes.env").read_text("utf-8")

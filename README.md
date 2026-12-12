@@ -686,7 +686,7 @@ sudo editor /etc/s03/hermes.env                                     # S03_HERMES
 sudo editor /etc/s03/monitor.toml                                   # [agent_spool] enabled = true
 sudo systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade      # 首次启动由你执行
 s03ft doctor
-/usr/local/lib/s03/s03-hermes-check                               # v2.46：用运行 Hermes 的账号跑一次实机自检（--offline 只查配置）
+/usr/local/lib/s03/s03-hermes-check                               # v2.46：用运行 Hermes 的账号跑一次实机自检（--offline 只查配置；v2.47 起第 3 项走任务类型 s03-selfcheck）
 ```
 
 用 OpenClaw：`install.sh --agent openclaw`，再合并 `/etc/s03/openclaw-templates/openclaw.s03.json5`、导入 `exec-approvals.s03.json`（见 `OPENCLAW.md`）。

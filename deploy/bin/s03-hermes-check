@@ -107,9 +107,10 @@ def main(argv=None, env=None, run=subprocess.run) -> int:
             f"看到 {seen}" + ("" if rc == 0 else f"；hermes 退出码 {rc}"))
 
         token = "PONG-" + secrets.token_hex(4)
-        rc, out = oneshot(env, hb, (
-            "自检（S03 两层子 agent）：不要执行任何 shell 命令。用 delegate_task 派一个子 agent；要求这个子 agent 再用 "
-            f"delegate_task 派一个叶子子 agent；叶子子 agent 只回复口令 {token[:5]}{token[5:]}。"
+        rc, out = oneshot(env, hb, (                     # v2.47：按主 agent 规则写任务类型，否则它不会派子 agent
+            "任务类型：s03-selfcheck\n"
+            "自检（S03 两层子 agent）：按 AGENTS.md 的固定流程，读 roles/s03-selfcheck.md 全文作为 context，派一个子 agent；"
+            f"这个子 agent 再派一个叶子子 agent；叶子只回复口令 {token[:5]}{token[5:]}。"
             "子 agent 把叶子的回复原样交回给你，你最后一行输出：TOKEN=<叶子的回复>；做不到就输出 TOKEN=NONE 和原因。"), run, 1200)
         put("3_two_level_delegation", "PASS" if token in out else "FAIL",
             "叶子的口令传回来了" if token in out else ("没看到口令；" + out.strip()[-300:]))
