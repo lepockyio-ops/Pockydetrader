@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · v2.47）
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · v2.48）
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -148,6 +148,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.45 | 精简（用户决定 2026-12-12）：删除相关性限制 `corr_threshold`（默认关闭，同方向风险由按 β 折算的净敞口 `max_net_exposure_r` 管）；已部署配置里写着 `null` 照常启动，写了数值会拒绝启动并提示删掉。删除根目录的 v2.0 旧手册；OPENCLAW.md、FRAMEWORK.md 不再写“默认空白模板”；手册补 v2.33、v2.34 并按版本排序。交易行为不变 |
 | v2.46 | 全量审核 A8 / A9 / A11 / A12 / A13（用户决定 2026-12-12）：波动状态（参考标的日线 ATR 一年百分位 ≥ 0.7 = 高波动，示例值），入场计划记 `v=`，复盘加 `by_vol`（行情 × 波动 × 方向），`fw_regime.vol.risk_scale` 默认 1.0 不缩放；`fw_regime.class_reference` 可给资产类别指定参考合约（仓库里的 OKX 配置设为美股永续看 QQQ 永续，其他交易所不设）；`fw_regime.notify` 实盘 / dry-run 里状态切换写 `fw_regime_events.jsonl` 并发消息，监控转给 agent；新增 `s03-hermes-check` 在服务器上实机核实 Hermes 的技能目录、两层子 agent、命令黑名单和 `hermes send`；监控 `[auto_pause]` 在 `stop_missing`、`entry_partial_stuck` 出现时直接暂停新开仓。默认设置下开仓、离场、仓位不变（自动暂停打开后只会多停新开仓） |
 | v2.47 | Hermes 实机自检第 3 项（两层子 agent）改用任务类型 `s03-selfcheck`：实机运行时主 agent 按规则拒绝了没写任务类型的派生请求（规则本身生效）。新增角色模板 `roles/s03-selfcheck.md`（只派 1 个叶子回口令，不执行命令），主 agent 规则表加一行。交易行为不变 |
+| v2.48 | 按 dry-run 实测调整（用户决定 2026-12-12）：止损缺失告警的等待时间 `stop_missing_grace_s` 由 20 秒放宽到 60 秒（实测成交后止损晚挂 21.6 秒就触发了自动暂停）；Binance 配置（sim / testnet）的美股永续也看 QQQ 永续（`fw_regime.class_reference`），美股合约照旧由 `auto_tradfi` 自动归类、按美股规则管。已部署的 `/etc/s03` 配置不会被覆盖，需手动改 |
 
 ## 来源
 

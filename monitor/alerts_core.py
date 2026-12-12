@@ -31,7 +31,7 @@ class AlertConfig:
     atr_period: int = 14
     # 持仓类
     near_stop_r: float = 0.3              # 价格距离止损 < 0.3R
-    stop_missing_grace_s: int = 20        # 有持仓但交易所端无止损，持续超过 20 秒才告警
+    stop_missing_grace_s: int = 60        # 有持仓但交易所端无止损，持续超过 60 秒才告警（v2.48，用户设定）
     partial_entry_grace_s: int = 60       # 入场单部分成交、剩余部分仍挂着超过 60 秒（已成交部分没有止损）→ critical（示例值）
     ft_status_stale_s: int = 60           # 连续读不到 freqtrade /status 超过 60 秒告警（示例值）
     news_guard_max_age_s: int = 1800      # 新闻守卫文件超过 30 分钟没更新 → 守卫已失效（框架会放行），告警（v2.21，示例值）
