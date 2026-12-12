@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""v2.42：把监控告警队列交给 Hermes 版的 S03 agent（任务类型 s03-analyst）。安装到 /usr/local/lib/s03/s03-hermes-alerts。
+
+监控（monitor.toml 的 [agent_spool]）把每条要交给 agent 的告警写成一个文件，放进 S03_AGENT_SPOOL（默认 /var/lib/s03-agent-alerts）；
+s03-hermes-alerts.path 发现目录变化时启动本程序。本程序不删除文件（目录归监控所有，旧文件由监控按 keep 清理），
+只把处理到哪个文件名记在 agent 自己的状态文件里。每次最多处理 MAX_PER_RUN 条，其余的下次再处理，防止告警风暴耗尽额度。
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_PER_RUN = 5
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+
+
+def pending(spool: Path, last: str) -> list[Path]:
+    return sorted(p for p in spool.glob("*.md") if p.name > last)
+
+
+def main(env=None, run=subprocess.run) -> int:
+    env = dict(os.environ if env is None else env)
+    spool = Path(env.get("S03_AGENT_SPOOL", "/var/lib/s03-agent-alerts"))
+    state = Path(env.get("S03_AGENT_SPOOL_STATE", str(Path.home() / ".local/state/s03/alerts.last")))
+    state.parent.mkdir(parents=True, exist_ok=True)
+    last = state.read_text("utf-8").strip() if state.exists() else ""
+    todo = pending(spool, last) if spool.is_dir() else []
+    for p in todo[:MAX_PER_RUN]:
+        r = run([WAKE, "s03-analyst", f"@{p}"], env=env)
+        state.write_text(p.name, "utf-8")             # 失败也前进：同一条告警不重复唤醒（结果写进 journal）
+        print(p.name, getattr(r, "returncode", None))
+    if len(todo) > MAX_PER_RUN:
+        print(f"还有 {len(todo) - MAX_PER_RUN} 条告警待处理，下次运行继续")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,5 +1,7 @@
 # 部署：整套流程由 OpenClaw agent 启动和运行（freqtrade 版）
 
+> v2.42：也可以改用 Hermes Agent（一个 agent + 普通子 agent），见 [`hermes/README.md`](hermes/README.md)。下文按默认的 OpenClaw 版写。
+
 > v1.0 起推荐直接运行 `sudo bash deploy/install.sh`（一键完成下面第 1–6 步，可重复运行、不覆盖已有密钥），再看根目录 OPENCLAW.md。下面的手动步骤保留作参考。
 
 对应《freqtrade 交易流程手册》第 13 节。原则与 Hyperliquid 版相同：**agent 负责操作，freqtrade 与监控程序负责交易决策和监控**。

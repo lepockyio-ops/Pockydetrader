@@ -26,7 +26,7 @@
 - **示例值** = 默认值，未经验证；
 - **经数据验证** = 有实测或回测证据（注明样本）。
 
-**你是 AI agent？** 先读 [`AGENTS.md`](AGENTS.md)。要交给 OpenClaw 运营，读 [`OPENCLAW.md`](OPENCLAW.md)。
+**你是 AI agent？** 先读 [`AGENTS.md`](AGENTS.md)。要交给 OpenClaw 运营，读 [`OPENCLAW.md`](OPENCLAW.md)；改用 Hermes Agent（一个 agent + 子 agent，v2.42），读 [`deploy/hermes/README.md`](deploy/hermes/README.md)。
 
 ---
 
@@ -652,7 +652,7 @@ sudo -u openclaw s03ft doctor
 
 新闻服务：`s03-news.timer`（Odaily），`s03-news-eqn`（EQN），都不需要密钥。
 
-4 个 agent 的分工与安全边界见 [`OPENCLAW.md`](OPENCLAW.md) 与 [`deploy/README.md`](deploy/README.md)。
+4 个 agent 的分工与安全边界见 [`OPENCLAW.md`](OPENCLAW.md) 与 [`deploy/README.md`](deploy/README.md)。也可以改用 Hermes Agent：`install.sh --agent hermes`，一个 agent 加子 agent，权限只有一份（v2.42），见 [`deploy/hermes/README.md`](deploy/hermes/README.md)。
 
 ## 11. 研究流程：从想法到上线
 
@@ -733,6 +733,7 @@ Vibe-Trading 已在 v2.41 删除（用户决定 2026-12-11）：它的因子库�
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | 给 AI agent 的操作守则 |
 | [`OPENCLAW.md`](OPENCLAW.md) | 交给 OpenClaw 运营：4 个 agent、权限、落地步骤 |
+| [`deploy/hermes/README.md`](deploy/hermes/README.md) | 改用 Hermes Agent：一个 agent + 子 agent，与 OpenClaw 版的权限差别（v2.42） |
 | [`docs/FRAMEWORK.md`](docs/FRAMEWORK.md) | 框架接口与内部机制 |
 | [`docs/STRATEGY_TEMPLATE.md`](docs/STRATEGY_TEMPLATE.md) | 策略规格模板与验证门槛 G0–G9 |
 | [`docs/RESEARCH_LAB.md`](docs/RESEARCH_LAB.md) | 研究流程、统计检验、新闻来源实测 |

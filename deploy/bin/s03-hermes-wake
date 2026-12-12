@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""v2.42：唤醒 Hermes 版的 S03 agent（一个 agent + 普通子 agent）。安装到 /usr/local/lib/s03/s03-hermes-wake。
+
+  s03-hermes-wake <任务类型> <消息>         任务类型：s03-ops / s03-analyst / s03-review / s03-research
+  s03-hermes-wake <任务类型> @<文件>        消息从文件读（告警队列用）
+
+做的事：cd 到 S03_HERMES_WORKDIR（root 拥有，内有 AGENTS.md），以 hermes -p <profile> chat --oneshot 跑一次，
+只开 terminal,file,delegation,skills,todo 这几组工具；有 S03_HERMES_DELIVER 时用 hermes send 把回复发出去。
+消息经标准输入传给 Hermes（--query-file -），不经过 shell。失败只返回非 0，不影响交易服务。
+"""
+import os
+import subprocess
+import sys
+
+ROLES = ("s03-ops", "s03-analyst", "s03-review", "s03-research")
+TOOLSETS = "terminal,file,delegation,skills,todo"
+MAX_MSG = 8000
+MAX_SEND = 3500
+
+
+def build_prompt(role: str, msg: str) -> str:
+    return f"任务类型：{role}\n按 AGENTS.md 里“任务类型：{role}”一节和所有任务都适用的规则处理。\n\n{msg[:MAX_MSG]}"
+
+
+def hermes_cmd(env: dict, *args: str) -> list[str]:
+    return [env.get("S03_HERMES_BIN", "hermes"), "-p", env.get("S03_HERMES_PROFILE", "s03"), *args]
+
+
+def main(argv=None, env=None, run=subprocess.run) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = dict(os.environ if env is None else env)
+    if len(argv) < 2 or argv[0] not in ROLES:
+        print(__doc__)
+        return 2
+    role, msg = argv[0], " ".join(argv[1:])
+    if msg.startswith("@"):
+        with open(msg[1:], encoding="utf-8", errors="replace") as f:
+            msg = f.read()
+    workdir = env.get("S03_HERMES_WORKDIR", "/srv/s03-agent")
+    timeout = int(env.get("S03_HERMES_TIMEOUT_S", "1800"))
+    try:
+        r = run(hermes_cmd(env, "chat", "--oneshot", "-Q", "--toolsets", TOOLSETS, "--query-file", "-"),
+                input=build_prompt(role, msg), capture_output=True, text=True, cwd=workdir, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"hermes 未运行完成：{type(e).__name__}")
+        return 1
+    out = (r.stdout or "").strip()
+    print(out[-4000:])
+    if r.returncode != 0:
+        print(f"hermes 退出码 {r.returncode}：{(r.stderr or '')[-500:]}")
+        return 1
+    target = env.get("S03_HERMES_DELIVER", "").strip()
+    if target and out:
+        try:
+            run(hermes_cmd(env, "send", "--to", target, f"[S03 · {role}]\n{out[:MAX_SEND]}"),
+                capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"hermes send 失败：{type(e).__name__}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -25,3 +25,9 @@ enabled = false
 url = "http://127.0.0.1:18789/hooks/agent"
 agent_id = "s03-analyst"
 deliver = true
+
+# v2.42：Hermes 版（install.sh --agent hermes）用文件队列把告警交给 agent；与 [openclaw] 只能打开一个
+[agent_spool]
+enabled = false
+dir = "/var/lib/s03-agent-alerts"
+keep = 200

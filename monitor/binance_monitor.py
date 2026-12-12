@@ -24,6 +24,7 @@ from pathlib import Path
 import requests
 
 from alerts_core import SEV_CRIT, SEV_INFO, SEV_WARN, Alert, AlertConfig, AlertEngine, PartialEntryView, PositionView
+from agent_spool import SpoolConfig, SpoolNotifier
 from openclaw_notify import OpenClawConfig, OpenClawNotifier
 from sdnotify import notify
 
@@ -46,6 +47,7 @@ class MonitorConfig:
     news_events_file: str = os.environ.get("S03_NEWS_EVENTS_FILE", "")   # v2.22：EQN 事件文件；空 = 不检查
     alerts: AlertConfig = field(default_factory=AlertConfig)
     openclaw: OpenClawConfig = field(default_factory=lambda: OpenClawConfig(venue="Binance USDⓈ-M"))
+    agent_spool: SpoolConfig = field(default_factory=SpoolConfig)    # v2.42：Hermes 版用文件队列，与 openclaw 二选一
 
 
 def load_config(path: str | None) -> MonitorConfig:
@@ -56,7 +58,8 @@ def load_config(path: str | None) -> MonitorConfig:
 
     base = tup({k: v for k, v in raw.items() if not isinstance(v, dict)})
     return MonitorConfig(**base, alerts=AlertConfig(**tup(raw.get("alerts"))),
-                         openclaw=OpenClawConfig(**{"venue": "Binance USDⓈ-M", **tup(raw.get("openclaw"))}))
+                         openclaw=OpenClawConfig(**{"venue": "Binance USDⓈ-M", **tup(raw.get("openclaw"))}),
+                         agent_spool=SpoolConfig(**{"venue": "Binance USDⓈ-M", **tup(raw.get("agent_spool"))}))
 
 
 def _num(x):
@@ -157,7 +160,13 @@ class BinanceMonitor:
         self.sym2coin = {symbol(p).lower(): coin_of(p) for p in cfg.pairs}
         self.engine = AlertEngine(cfg.alerts)
         self.journal = Journal(cfg.journal_path)
-        self.notifier = OpenClawNotifier(cfg.openclaw, log=lambda d: self.journal.write("openclaw", **d))
+        if cfg.agent_spool.enabled and cfg.openclaw.enabled:
+            raise ValueError("[openclaw] 与 [agent_spool] 只能打开一个（v2.42）")
+        if cfg.agent_spool.enabled:
+            self.notifier = SpoolNotifier(cfg.agent_spool, log=lambda d: self.journal.write("agent", **d))
+        else:
+            self.notifier = OpenClawNotifier(cfg.openclaw, log=lambda d: self.journal.write("openclaw", **d))
+        self.to_agent = cfg.openclaw.enabled or cfg.agent_spool.enabled
         self.ft = FtClient(cfg.ft_api_url)
         self.lock = threading.Lock()
         self.mark: dict[str, dict] = {}
@@ -168,7 +177,7 @@ class BinanceMonitor:
     def handle(self, alerts) -> None:
         for a in alerts:
             to_llm = self.engine.allow_llm(a)
-            self.journal.write("alert", **a.to_dict(), to_openclaw=to_llm and self.cfg.openclaw.enabled)
+            self.journal.write("alert", **a.to_dict(), to_openclaw=to_llm and self.to_agent)
             if to_llm:
                 st = self.engine.stats.get(a.coin)
                 m = self.mark.get(a.coin, {})
@@ -203,7 +212,7 @@ class BinanceMonitor:
                   {k: d.get(k) for k in ("pair", "exit_reason", "profit_amount", "close_rate", "open_rate")})
         with self.lock:
             to_llm = sev != SEV_INFO and self.engine.allow_llm(a)
-            self.journal.write("alert", **a.to_dict(), to_openclaw=to_llm and self.cfg.openclaw.enabled)
+            self.journal.write("alert", **a.to_dict(), to_openclaw=to_llm and self.to_agent)
             if to_llm:
                 self.notifier.send(a)
         return a
