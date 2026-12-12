@@ -10,7 +10,10 @@
 # v2.41（用户决定 2026-12-11）：删除 --with-vibe-trading 与 --with-blockbeats（Vibe-Trading、BlockBeats 不再接入）。
 # --agent hermes（默认，v2.43 起）：Hermes Agent，主 agent 只调度，4 个角色各由一个子 agent 完成；--agent openclaw：OpenClaw 的 4 个独立 agent。
 #   唤醒改为 s03-hermes-wake（systemd drop-in），告警走文件队列 /var/lib/s03-agent-alerts；不修改你的 Hermes 主配置，
-#   配置片段放在 /etc/s03/hermes-templates/。--agent-user 默认 openclaw / hermes（--openclaw-user 是旧写法，仍可用）。
+#   配置片段放在 /etc/s03/hermes-templates/。--openclaw-user 是 --agent-user 的旧写法，仍可用。
+# v2.44（用户决定 2026-12-12）：Hermes 版直接用你已经装好的 Hermes agent，不新建账号、不新建 profile。
+#   --agent-user 默认是执行 sudo 的那个账号（$SUDO_USER，也就是平时运行 Hermes 的账号）；OpenClaw 版仍默认 openclaw。
+#   这个账号如果能 sudo 任意命令，只打印警告、照常安装（用户决定 2026-12-12）：agent 会绕过 sudoers、读得到 /etc/s03 的密钥。
 # --prefix 只用于测试：把所有文件装到一个假根目录，跳过建用户、chown、systemctl、visudo。
 set -euo pipefail
 
@@ -30,20 +33,60 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$AGENT" in openclaw|hermes) ;; *) echo "--agent 只能是 openclaw 或 hermes"; exit 2 ;; esac
-[[ -n "$OC_USER" ]] || OC_USER="$AGENT"
+if [[ -z "$OC_USER" ]]; then
+  if [[ $AGENT == hermes ]]; then
+    OC_USER="${SUDO_USER:-}"                    # v2.44：默认就是平时运行 Hermes 的账号
+    [[ -n "$PREFIX" && -z "$OC_USER" ]] && OC_USER="$(id -un)"
+  else
+    OC_USER="openclaw"
+  fi
+fi
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 R="$PREFIX"                                   # 目标根目录（正式部署为空）
 say() { printf '\n== %s\n' "$*"; }
 fake() { [[ -n "$PREFIX" ]]; }
 
 if ! fake && [[ $EUID -ne 0 ]]; then echo "请用 root 运行（sudo bash deploy/install.sh）"; exit 1; fi
+if [[ $AGENT == hermes ]] && { [[ -z "$OC_USER" ]] || [[ "$OC_USER" == root ]]; }; then
+  echo "Hermes 版直接用你已经装好 Hermes 的那个账号运行：请用那个账号执行 sudo bash deploy/install.sh，"
+  echo "或加 --agent-user <那个账号>。不要为此新建账号，也不要用 root 运行 Hermes。"
+  exit 1
+fi
 if ! fake && ! id "$OC_USER" >/dev/null 2>&1; then
-  echo "找不到 agent 用户 $OC_USER：请先按 ${AGENT} 官方方式安装，或用 --agent-user 指定"
-  [[ $AGENT == hermes ]] && echo "（v2.43 起默认是 Hermes；已经用 OpenClaw 部署的服务器，重跑时加 --agent openclaw）"
+  if [[ $AGENT == hermes ]]; then
+    echo "找不到账号 $OC_USER。--agent-user 要写你已经装好 Hermes 的那个账号；不要为此新建账号。"
+  else
+    echo "找不到 agent 用户 $OC_USER：请先按 OpenClaw 官方方式安装，或用 --agent-user 指定"
+  fi
   exit 1
 fi
 OC_HOME="$R/home/$OC_USER"
+OC_GROUP="$OC_USER"
 fake || OC_HOME="$(getent passwd "$OC_USER" | cut -d: -f6)"
+fake || OC_GROUP="$(id -gn "$OC_USER")"
+HERMES_BIN="hermes"
+if [[ $AGENT == hermes ]] && ! fake; then
+  # 找这个账号已经装好的 Hermes（官方安装器放在 ~/.local/bin/hermes）
+  HERMES_BIN="$(runuser -u "$OC_USER" -- bash -lc 'command -v hermes' 2>/dev/null || true)"
+  [[ -z "$HERMES_BIN" && -x "$OC_HOME/.local/bin/hermes" ]] && HERMES_BIN="$OC_HOME/.local/bin/hermes"
+  if [[ -z "$HERMES_BIN" ]]; then
+    echo "账号 $OC_USER 还没有装 Hermes（PATH 和 ~/.local/bin 里都没有 hermes）。先用这个账号装好、能正常对话，再运行本脚本。"
+    echo "（已经用 OpenClaw 部署的服务器，重跑时加 --agent openclaw）"
+    exit 1
+  fi
+  [[ -d "$OC_HOME/.hermes" ]] || echo "提醒：没看到 $OC_HOME/.hermes；如果你用 HERMES_HOME 放在别处，可以忽略"
+  # 权限检查：这个账号原本的 sudo 权限会原样带给 agent
+  SUDO_L="$(sudo -l -U "$OC_USER" 2>/dev/null || true)"
+  if grep -Eq 'NOPASSWD: *ALL *$' <<<"$SUDO_L"; then
+    echo "注意：账号 $OC_USER 能免密 sudo 任意命令。由它运行的 agent 等于有 root：能读 /etc/s03 的 API Key、改 dry_run，"
+    echo "      框架的 sudoers 限制对它不起作用。建议去掉这个账号的免密 sudo，或用 --agent-user 换一个没有 sudo 的账号。照常继续安装。"
+  elif grep -Eq '\(ALL( *: *ALL)?\) *ALL *$' <<<"$SUDO_L"; then
+    echo "提醒：账号 $OC_USER 输入密码后可以 sudo 任意命令。agent 无人值守时拿不到密码，但不要把密码写进 Hermes 的任何文件。"
+  fi
+  if id -nG "$OC_USER" | tr ' ' '\n' | grep -qx s03trader; then
+    echo "注意：账号 $OC_USER 在 s03trader 组里，能读交易数据目录；建议移出：gpasswd -d $OC_USER s03trader"
+  fi
+fi
 
 rand() { python3 -c 'import secrets;print(secrets.token_urlsafe(36))'; }
 own() { fake || chown "$@"; }
@@ -113,7 +156,7 @@ if newfile "$E/openclaw-gate.env"; then
   ( umask 077; printf 'OPENCLAW_GATE_TOKEN=%s\n' "$GT" > "$E/openclaw-gate.env" )
   install -d -m 0700 "$E/openclaw"
   ( umask 077; printf '%s\n' "$GT" > "$E/openclaw/gate.token" )
-  own "$OC_USER:$OC_USER" "$E/openclaw" "$E/openclaw/gate.token"; chmod 0400 "$E/openclaw/gate.token"
+  own "$OC_USER:$OC_GROUP" "$E/openclaw" "$E/openclaw/gate.token"; chmod 0400 "$E/openclaw/gate.token"
 fi
 if newfile "$E/heartbeat.env"; then install -m 0600 "$SRC/deploy/env/heartbeat.env.example" "$E/heartbeat.env"; fi
 chmod 0600 "$E"/*.env 2>/dev/null || true
@@ -121,13 +164,13 @@ chmod 0600 "$E"/*.env 2>/dev/null || true
 say "4/8 工作目录（复盘收件箱、研究副本）"
 install -d -m 0750 "$R/srv/s03-review" "$R/srv/s03-research" "$R/srv/s03-research/research/lab"
 install -d -m 2750 "$R/srv/s03-review/inbox"
-own "$OC_USER:$OC_USER" "$R/srv/s03-review" "$R/srv/s03-research"
-own "s03trader:$OC_USER" "$R/srv/s03-review/inbox"
+own "$OC_USER:$OC_GROUP" "$R/srv/s03-review" "$R/srv/s03-research"
+own "s03trader:$OC_GROUP" "$R/srv/s03-review/inbox"
 for d in user_data tests monitor research examples s03ft fwresearch pyproject.toml docs; do
   [[ -e "$R/srv/s03-research/$d" ]] || cp -r "$SRC/$d" "$R/srv/s03-research/"
 done
 rm -rf "$R/srv/s03-research/user_data/data" "$R/srv/s03-research/user_data/config-private.example.json"
-fake || chown -R "$OC_USER:$OC_USER" /srv/s03-research
+fake || chown -R "$OC_USER:$OC_GROUP" /srv/s03-research
 
 say "5/8 小工具、systemd 服务、sudoers"
 install -D -m 0755 "$SRC/deploy/bin/s03-gate"       "$R/usr/local/bin/s03-gate"
@@ -159,14 +202,14 @@ W="$SRC/deploy/openclaw/workspaces"
 H="$SRC/deploy/hermes"
 cp -r "$W/s03-research/." "$R/srv/s03-research/"     # 研究副本的规则、技能、子 agent 任务模板（两种 agent 都用）
 cp -r "$W/s03-review/." "$R/srv/s03-review/"
-fake || chown -R "$OC_USER:$OC_USER" /srv/s03-research /srv/s03-review/AGENTS.md /srv/s03-review/skills
+fake || chown -R "$OC_USER:$OC_GROUP" /srv/s03-research /srv/s03-review/AGENTS.md /srv/s03-review/skills
 SD="$R/etc/systemd/system"
 if [[ $AGENT == openclaw ]]; then
   say "6/8 OpenClaw 工作区与技能"
   for a in s03-ops s03-analyst; do
     install -d -m 0750 "$OC_HOME/.openclaw/workspace-$a"
     cp -r "$W/$a/." "$OC_HOME/.openclaw/workspace-$a/"
-    fake || chown -R "$OC_USER:$OC_USER" "$OC_HOME/.openclaw/workspace-$a"
+    fake || chown -R "$OC_USER:$OC_GROUP" "$OC_HOME/.openclaw/workspace-$a"
   done
   install -d -m 0750 "$R/etc/s03/openclaw-templates"
   install -m 0640 "$SRC/deploy/openclaw/openclaw.s03.json5" "$SRC/deploy/openclaw/exec-approvals.s03.json" "$R/etc/s03/openclaw-templates/"
@@ -175,25 +218,33 @@ if [[ $AGENT == openclaw ]]; then
   rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
 else
-  say "6/8 Hermes：一个 agent + 普通子 agent（v2.42）"
+  say "6/8 Hermes：在你已经装好的 Hermes agent（账号 $OC_USER）上配置，主 agent 调度 + 角色子 agent（v2.44）"
   # 规则与技能都由 root 拥有，agent 只读，不能改自己的规则
   install -d -m 0755 "$R/srv/s03-agent" "$R/usr/local/share/s03/hermes-skills"
   install -m 0644 "$H/AGENTS.md" "$R/srv/s03-agent/AGENTS.md"
   install -d -m 0755 "$R/srv/s03-agent/roles"
   install -m 0644 "$H"/roles/*.md "$R/srv/s03-agent/roles/"
+  # v2.44：s03-dispatch 技能让你平时对话用的同一个 agent 也知道 S03 任务要按 /srv/s03-agent/AGENTS.md 调度
+  install -D -m 0644 "$H/skills/s03-dispatch/SKILL.md" "$R/usr/local/share/s03/hermes-skills/s03-dispatch/SKILL.md"
   for a in s03-ops s03-analyst s03-research s03-review; do
     for sk in "$W/$a/skills"/*; do install -D -m 0644 "$sk/SKILL.md" "$R/usr/local/share/s03/hermes-skills/$(basename "$sk")/SKILL.md"; done
   done
   install -d -m 0750 "$R/etc/s03/hermes-templates"
   install -m 0640 "$H/config.s03.yaml" "$R/etc/s03/hermes-templates/"
-  own "root:$OC_USER" "$R/etc/s03/hermes-templates" "$R/etc/s03/hermes-templates/config.s03.yaml"
-  if newfile "$E/hermes.env"; then install -m 0644 "$H/hermes.env.example" "$E/hermes.env"; fi
+  own "root:$OC_GROUP" "$R/etc/s03/hermes-templates" "$R/etc/s03/hermes-templates/config.s03.yaml"
+  if newfile "$E/hermes.env"; then
+    # v2.44：用这个账号已经装好的 hermes（绝对路径，systemd 的 PATH 里没有 ~/.local/bin）和它当前的 profile
+    sed "s#^S03_HERMES_BIN=.*#S03_HERMES_BIN=$HERMES_BIN#" "$H/hermes.env.example" > "$E/hermes.env"
+  elif grep -q '^S03_HERMES_PROFILE=s03$' "$E/hermes.env" && [[ ! -d "$OC_HOME/.hermes/profiles/s03" ]]; then
+    echo "提醒：/etc/s03/hermes.env 里还是 S03_HERMES_PROFILE=s03（v2.43 的写法），但这个账号没有 profile s03；"
+    echo "      要用你现有的 agent，把这一行改成 S03_HERMES_PROFILE= （留空）。"
+  fi
   chmod 0644 "$E/hermes.env"                          # 不含密钥；唤醒单元以 agent 用户读入
   for b in s03-hermes-wake s03-hermes-alerts; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
   # 告警队列：监控（s03trader）写，agent 只读
-  install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_USER" "$R/var/lib/s03-agent-alerts"
+  install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-agent-alerts"
   OC_HOME_REAL="${OC_HOME#"$R"}"
-  sub() { sed "s#@AGENT_USER@#$OC_USER#g; s#@AGENT_HOME@#$OC_HOME_REAL#g" "$1" > "$2"; chmod 0644 "$2"; }
+  sub() { sed "s#@AGENT_USER@#$OC_USER#g; s#@AGENT_GROUP@#$OC_GROUP#g; s#@AGENT_HOME@#$OC_HOME_REAL#g" "$1" > "$2"; chmod 0644 "$2"; }
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do
     install -d "$SD/$u.d"; sub "$H/systemd/$u.d/hermes.conf" "$SD/$u.d/hermes.conf"
   done
@@ -226,9 +277,10 @@ cat <<EOF
   2. agent（$AGENT）：
      - openclaw：合并 /etc/s03/openclaw-templates/openclaw.s03.json5 到 OpenClaw 配置（hooks.token 用 /etc/s03/openclaw-hooks.env 里的值），
        导入 exec-approvals.s03.json，然后 openclaw doctor。
-     - hermes：以 $OC_USER 用户 hermes profile create s03，把 /etc/s03/hermes-templates/config.s03.yaml 合并进这个 profile 的 config.yaml，
-       设置模型后 hermes -p s03 doctor；在 /etc/s03/hermes.env 填 S03_HERMES_DELIVER（结果发到哪里）；
-       monitor.toml 里关掉 [openclaw]、打开 [agent_spool]。说明见 deploy/hermes/README.md。
+     - hermes：直接用账号 $OC_USER 已经装好的 Hermes，不新建账号、不新建 profile。先备份 ~/.hermes/config.yaml，
+       再把 /etc/s03/hermes-templates/config.s03.yaml 里的几项合并进去（只追加，不删你原有的设置），然后 hermes doctor；
+       在 /etc/s03/hermes.env 填 S03_HERMES_DELIVER（结果发到哪里）；monitor.toml 里关掉 [openclaw]、打开 [agent_spool]。
+       说明见 deploy/hermes/README.md。
   3. 首次启动由你执行：systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade，再以 $OC_USER 用户运行 s03ft doctor。
   4. dry_run 默认为 true；改为 false 属于 G9，只能由你在 /etc/s03/ft-config.json 中修改并重启。
   5. （可选）新闻事件守卫（Odaily，不需要密钥）：用 --with-news 重跑本脚本后自检：

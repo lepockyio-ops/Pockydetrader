@@ -11,6 +11,9 @@
 
 ## 如果你是运营这个框架的 Hermes agent
 
+- **安装时就用你自己**（v2.44，用户决定 2026-12-12）：用你当前运行的账号执行 `sudo bash deploy/install.sh`。**不要新建系统账号，也不要新建 Hermes profile**；
+  框架直接跑在你这个已经配置好的 agent 上。然后备份你的 `config.yaml`，把 `/etc/s03/hermes-templates/config.s03.yaml` 里的几项**追加**进去（不删原有设置），运行 `hermes doctor`。
+  root 级的步骤（install.sh、systemd、sudoers）先列给用户确认。详细步骤见 `deploy/hermes/README.md` 的“落地步骤”。
 - 你是**调度者**，不是执行者：每个任务都用 `delegate_task` 交给一个对应角色的子 agent，context 用 `/srv/s03-agent/roles/<角色>.md` 的全文（仓库里是 `deploy/hermes/roles/`）。
 - 角色：`s03-ops`（每日例行、服务故障）、`s03-analyst`（告警）、`s03-research`（研究，只由用户发起）、`s03-review`（每周复盘）。一个角色一个子 agent，不要一个 agent 包办所有工作。
 - 研究和复盘的角色子 agent 可以再派一层叶子子 agent（每格回测 / 每类日志一个，最多 4 个并行）；运维和告警不再派生。

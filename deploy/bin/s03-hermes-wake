@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""v2.42 / v2.43：唤醒 Hermes 版的 S03 主 agent（只调度，任务交给角色子 agent）。安装到 /usr/local/lib/s03/s03-hermes-wake。
+"""v2.42–v2.44：唤醒 Hermes 版的 S03 主 agent（只调度，任务交给角色子 agent）。安装到 /usr/local/lib/s03/s03-hermes-wake。
 
   s03-hermes-wake <任务类型> <消息>         任务类型：s03-ops / s03-analyst / s03-review / s03-research
   s03-hermes-wake <任务类型> @<文件>        消息从文件读（告警队列用）
 
-做的事：cd 到 S03_HERMES_WORKDIR（root 拥有，内有 AGENTS.md），以 hermes -p <profile> chat --oneshot 跑一次，
+做的事：cd 到 S03_HERMES_WORKDIR（root 拥有，内有 AGENTS.md），用你已经装好的 Hermes agent 跑一次 chat --oneshot
+（v2.44：S03_HERMES_PROFILE 留空 = 这个账号当前的 agent，不加 -p；填了才用 -p <profile>），
 只开 terminal,file,delegation,skills,todo 这几组工具；有 S03_HERMES_DELIVER 时用 hermes send 把回复发出去。
 消息经标准输入传给 Hermes（--query-file -），不经过 shell。失败只返回非 0，不影响交易服务。
 """
 import os
+import shutil
 import subprocess
 import sys
 
@@ -23,8 +25,19 @@ def build_prompt(role: str, msg: str) -> str:
             f"用 delegate_task 交给一个 {role} 子 agent 完成，自己不执行命令。\n\n{msg[:MAX_MSG]}")
 
 
+def hermes_bin(env: dict) -> str:
+    """systemd 的 PATH 里没有 ~/.local/bin（Hermes 官方安装器放在那里），找不到时补上再找一次。"""
+    b = env.get("S03_HERMES_BIN", "").strip() or "hermes"
+    if os.path.isabs(b):
+        return b
+    home = env.get("HOME", "")
+    path = os.pathsep.join(p for p in (env.get("PATH", ""), os.path.join(home, ".local/bin") if home else "") if p)
+    return shutil.which(b, path=path) or b
+
+
 def hermes_cmd(env: dict, *args: str) -> list[str]:
-    return [env.get("S03_HERMES_BIN", "hermes"), "-p", env.get("S03_HERMES_PROFILE", "s03"), *args]
+    profile = env.get("S03_HERMES_PROFILE", "").strip()      # v2.44：默认用你现有的 agent，不另建 profile
+    return [hermes_bin(env), *(("-p", profile) if profile else ()), *args]
 
 
 def main(argv=None, env=None, run=subprocess.run) -> int:

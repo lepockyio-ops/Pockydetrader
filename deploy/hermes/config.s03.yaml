@@ -1,50 +1,48 @@
-# Hermes Agent 配置片段（S03，v2.43）：合并进 profile s03 的 config.yaml 后运行 hermes doctor。
+# Hermes Agent 配置片段（S03，v2.44）：合并进你已经装好的 Hermes agent 的 config.yaml（默认 ~/.hermes/config.yaml），
+# 合并前先备份；列表只追加，不删除你原有的条目。合并后运行 hermes doctor。
+# v2.44（用户决定 2026-12-12）：不再新建 profile s03，所以这里只放 S03 必需的几项，不关掉你日常要用的工具
+#   （唤醒时 s03-hermes-wake 另外用 --toolsets 只开 terminal,file,delegation,skills,todo，平时对话不受影响）。
 # 键名来自 hermesagent.com 文档（2026-12-12 查阅：security、delegation、tools、configuration、skills）；标了“核对”的请按你的版本确认。
-# 本文件不含任何密钥。模型与提供商用 hermes model / hermes config set 设置。
-
-agent:
-  # 关掉用不到、又会扩大攻击面的工具。唤醒脚本另外用 --toolsets 只开 terminal,file,delegation,skills,todo。
-  disabled_toolsets: [web, search, browser, vision, image_gen, tts, discord, discord_admin, messaging, cronjob, code_execution]
+# 本文件不含任何密钥。模型与提供商沿用你现有的设置。
 
 skills:
-  external_dirs: [/usr/local/share/s03/hermes-skills]   # root 拥有、agent 只读（核对：external_dirs 是否支持绝对路径列表）
+  external_dirs: [/usr/local/share/s03/hermes-skills]   # 追加到你已有的列表；root 拥有、agent 只读（核对：是否支持绝对路径）
 
 terminal:
-  backend: local                 # 要在主机上运行 s03ft（其中的 sudo 受 sudoers 限定）
-  cwd: /srv/s03-agent            # 定时任务 / 网关的工作目录；命令行唤醒由 s03-hermes-wake 先 cd 到这里
-  docker_forward_env: []
+  backend: local                 # 必须是 local：要在主机上运行 s03ft（其中的 sudo 受 sudoers 限定）。你原来就是 local 可以不动
 
 approvals:
-  mode: manual                   # 交互时危险命令都要人确认
-  single_query_mode: deny        # 唤醒用的是 --oneshot：危险命令一律拒绝
+  # 无人值守时危险命令一律拒绝（Hermes 默认就是 deny；你改过的话，S03 要求改回 deny）
+  single_query_mode: deny        # 唤醒用的是 --oneshot
   cron_mode: deny
   unattended_mode: deny
-  # 黑名单（fnmatch，大小写不敏感，在 YOLO 与 mode: off 之前检查）。Hermes 没有“只允许这些命令”的白名单，
-  # 所以这里只能挡住明显不该做的事；真正的权限边界是 sudoers 与文件权限。
+  # 黑名单（fnmatch，大小写不敏感，在 YOLO 与 mode: off 之前检查）：追加到你已有的 deny 列表。
+  # 下面这些只和 S03 有关，平时对话不会用到。Hermes 没有命令白名单；真正的权限边界是 sudoers 与文件权限。
   deny:
     - "freqtrade trade*"
     - "*forceenter*"
     - "*forceexit*"
     - "*/api/v1/force*"
-    - "sudo *"
-    - "su *"
-    - "systemctl *"
-    - "journalctl *"
     - "*/etc/s03*"
     - "*fw_kill*"
     - "*dry_run*"
     - "*--by human*"
     - "*--approver*"
     - "*gate resume*"
-    - "git push*"
-    - "pip install*"
-    - "hermes skills install*"
-    - "hermes config*"
-    - "crontab*"
+    # 可选（这个 agent 只用来跑 S03 时建议打开；会限制你平时让它做的事）：
+    # - "sudo *"
+    # - "su *"
+    # - "systemctl *"
+    # - "journalctl *"
+    # - "git push*"
+    # - "pip install*"
+    # - "hermes skills install*"
+    # - "hermes config*"
+    # - "crontab*"
 
 delegation:
   # v2.43：主 agent 只调度 → 角色子 agent（第 1 层）→ 研究的单格回测、复盘的阅读子 agent（第 2 层，叶子，不能再派生）
-  max_concurrent_children: 4     # 每次最多 4 个并行（与 OpenClaw 版相同，示例值）
+  max_concurrent_children: 4     # 每次最多 4 个并行（示例值）
   max_spawn_depth: 2
   orchestrator_enabled: true     # 第 1 层的角色子 agent 可以派生叶子；运维和告警角色按 roles/ 的规则不派生
   child_timeout_seconds: 1800
