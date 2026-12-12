@@ -87,4 +87,5 @@
 - 升级 freqtrade：先改 `pyproject.toml` 的版本，再跑 `pytest -q tests/test_freqtrade_internals.py`（框架依赖的内部行为）和全部测试，并用同一区间回测对比逐笔结果。
 
 - 两个模板（hyper-trader、Pockydetrader）共用 `fwresearch/`。改了它，就要同步到另一个仓库，并在两边都运行 `pytest -q`。
+- 每个 PR 都要同时更新 `README.md`（用户要求 2026-12-12）：功能、默认值、安装步骤、命令或配置有变化，就改 README 里对应的段落和文档地图；`docs/manual-freqtrade.md` 加一行版本说明。纯测试或内部重构、README 没有要改的内容时，在 PR 说明里写一句“README 无需改动”及原因。
 - 提交信息写明改了什么、为什么、测试结果；不要提交 `user_data/data/`、`user_data/config-private.json`、`research/results/`、`research/lab/`、`*.env`。
