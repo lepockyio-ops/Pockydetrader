@@ -1,6 +1,6 @@
 # 部署：整套流程由 OpenClaw agent 启动和运行（freqtrade 版）
 
-> v2.42：也可以改用 Hermes Agent（一个 agent + 普通子 agent），见 [`hermes/README.md`](hermes/README.md)。下文按默认的 OpenClaw 版写。
+> v2.43 起 `install.sh` 默认安装 Hermes 版（主 agent 调度、4 个角色子 agent），见 [`hermes/README.md`](hermes/README.md)。下文是 OpenClaw 版（`--agent openclaw`）的权限设计与验收。
 
 > v1.0 起推荐直接运行 `sudo bash deploy/install.sh`（一键完成下面第 1–6 步，可重复运行、不覆盖已有密钥），再看根目录 OPENCLAW.md。下面的手动步骤保留作参考。
 

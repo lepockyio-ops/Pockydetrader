@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.skipif(shutil.which("bash") is None, reason="需要 bash")
 def test_install_fake_root(tmp_path):
     fr = tmp_path / "root"
-    run = lambda: subprocess.run(["bash", str(ROOT / "deploy" / "install.sh"), "--prefix", str(fr)],  # noqa: E731
+    run = lambda: subprocess.run(["bash", str(ROOT / "deploy" / "install.sh"), "--prefix", str(fr), "--agent", "openclaw"],  # noqa: E731
                                  capture_output=True, text=True)
     r = run()
     assert r.returncode == 0, r.stderr[-2000:]

@@ -6,8 +6,15 @@
 ## 先读什么（按顺序）
 
 1. `README.md` 第 1、2、5、11 节：运行方式（五层结构）、当前默认设置、交易条件、上线流程。
-2. `docs/FRAMEWORK.md`：框架与策略的边界；`OPENCLAW.md`：由 agent 运营时的权限设计。
+2. `docs/FRAMEWORK.md`：框架与策略的边界；`deploy/hermes/README.md`：由 agent 运营（默认 Hermes：主 agent 只调度，4 个角色各由一个子 agent 完成）；`OPENCLAW.md`：OpenClaw 版。
 3. 任务相关的文档：写策略读 `docs/STRATEGY_TEMPLATE.md` 和 `user_data/strategies/framework_base.py`；做研究读 `docs/RESEARCH_LAB.md`；部署读 `deploy/README.md`。
+
+## 如果你是运营这个框架的 Hermes agent
+
+- 你是**调度者**，不是执行者：每个任务都用 `delegate_task` 交给一个对应角色的子 agent，context 用 `/srv/s03-agent/roles/<角色>.md` 的全文（仓库里是 `deploy/hermes/roles/`）。
+- 角色：`s03-ops`（每日例行、服务故障）、`s03-analyst`（告警）、`s03-research`（研究，只由用户发起）、`s03-review`（每周复盘）。一个角色一个子 agent，不要一个 agent 包办所有工作。
+- 研究和复盘的角色子 agent 可以再派一层叶子子 agent（每格回测 / 每类日志一个，最多 4 个并行）；运维和告警不再派生。
+- 子 agent 失败就如实报告，不要自己接手执行命令。完整流程见 `deploy/hermes/AGENTS.md`。
 
 ## 绝对不做
 
