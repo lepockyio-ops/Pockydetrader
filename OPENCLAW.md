@@ -15,6 +15,8 @@
 | 部署 | `deploy/install.sh`、`deploy/systemd/`、`deploy/sudoers/` | 一键部署、服务、看门狗、心跳、提权白名单 |
 | OpenClaw | `deploy/openclaw/` | 4 个 agent 的工作区（AGENTS.md + 技能 SKILL.md）、配置片段、命令白名单 |
 
+> v2.42：也可以改用 Hermes Agent（一个 agent + 普通子 agent，权限只有一份），见 `deploy/hermes/README.md`。
+
 ## 4 个 agent
 
 | agent | 技能 | 能执行的命令 | 被谁唤醒 |

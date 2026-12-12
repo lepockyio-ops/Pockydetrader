@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 # S-03 freqtrade 一键部署（以 root 在你的 Linux 服务器上运行；可重复运行，不会覆盖已有的密钥与配置）。
 #
-#   sudo bash deploy/install.sh [--openclaw-user openclaw] [--with-news] [--prefix /tmp/fakeroot]
+#   sudo bash deploy/install.sh [--agent openclaw|hermes] [--agent-user <用户>] [--with-news] [--prefix /tmp/fakeroot]
 #
 # 做的事：建用户与目录 → 安装 freqtrade 2026.11 与 s03ft → 生成配置与随机 token（只在文件不存在时）
 #        → 安装 systemd、sudoers、小工具 → 放置 4 个 OpenClaw agent 的工作区与技能 → enable 定时器 → 自检
 # 不做的事：不填交易所 API Key、不启动 freqtrade、不改 dry_run、不修改你的 OpenClaw 主配置。
 # --with-news：启用新闻采集（Odaily 每 5 分钟；存档 + 按币种的事件守卫，只收紧）和 EQN 事件触发扫描。都不需要密钥。
 # v2.41（用户决定 2026-12-11）：删除 --with-vibe-trading 与 --with-blockbeats（Vibe-Trading、BlockBeats 不再接入）。
+# --agent hermes（v2.42）：改用 Hermes Agent，一个 agent + 普通子 agent（默认仍是 OpenClaw 的 4 个 agent）。
+#   唤醒改为 s03-hermes-wake（systemd drop-in），告警走文件队列 /var/lib/s03-agent-alerts；不修改你的 Hermes 主配置，
+#   配置片段放在 /etc/s03/hermes-templates/。--agent-user 默认 openclaw / hermes（--openclaw-user 是旧写法，仍可用）。
 # --prefix 只用于测试：把所有文件装到一个假根目录，跳过建用户、chown、systemctl、visudo。
 set -euo pipefail
 
-OC_USER="openclaw"
+OC_USER=""
+AGENT="openclaw"
 PREFIX=""
 WITH_NEWS=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --openclaw-user) OC_USER="$2"; shift 2 ;;
+    --openclaw-user|--agent-user) OC_USER="$2"; shift 2 ;;
+    --agent) AGENT="$2"; shift 2 ;;
     --prefix) PREFIX="${2%/}"; shift 2 ;;
     --with-news) WITH_NEWS=1; shift ;;
     --with-vibe-trading|--with-blockbeats) echo "$1 已在 v2.41 删除（Vibe-Trading、BlockBeats 不再接入）"; exit 2 ;;
@@ -24,6 +29,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$AGENT" in openclaw|hermes) ;; *) echo "--agent 只能是 openclaw 或 hermes"; exit 2 ;; esac
+[[ -n "$OC_USER" ]] || OC_USER="$AGENT"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 R="$PREFIX"                                   # 目标根目录（正式部署为空）
 say() { printf '\n== %s\n' "$*"; }
@@ -31,7 +38,7 @@ fake() { [[ -n "$PREFIX" ]]; }
 
 if ! fake && [[ $EUID -ne 0 ]]; then echo "请用 root 运行（sudo bash deploy/install.sh）"; exit 1; fi
 if ! fake && ! id "$OC_USER" >/dev/null 2>&1; then
-  echo "找不到 OpenClaw 用户 $OC_USER：请先按 OpenClaw 官方方式安装，或用 --openclaw-user 指定"; exit 1
+  echo "找不到 agent 用户 $OC_USER：请先按 ${AGENT} 官方方式安装，或用 --agent-user 指定"; exit 1
 fi
 OC_HOME="$R/home/$OC_USER"
 fake || OC_HOME="$(getent passwd "$OC_USER" | cut -d: -f6)"
@@ -146,23 +153,56 @@ else
   systemctl daemon-reload
 fi
 
-say "6/8 OpenClaw 工作区与技能"
 W="$SRC/deploy/openclaw/workspaces"
-for a in s03-ops s03-analyst; do
-  install -d -m 0750 "$OC_HOME/.openclaw/workspace-$a"
-  cp -r "$W/$a/." "$OC_HOME/.openclaw/workspace-$a/"
-  fake || chown -R "$OC_USER:$OC_USER" "$OC_HOME/.openclaw/workspace-$a"
-done
-cp -r "$W/s03-research/." "$R/srv/s03-research/"
+H="$SRC/deploy/hermes"
+cp -r "$W/s03-research/." "$R/srv/s03-research/"     # 研究副本的规则、技能、子 agent 任务模板（两种 agent 都用）
 cp -r "$W/s03-review/." "$R/srv/s03-review/"
 fake || chown -R "$OC_USER:$OC_USER" /srv/s03-research /srv/s03-review/AGENTS.md /srv/s03-review/skills
-install -d -m 0750 "$R/etc/s03/openclaw-templates"
-install -m 0640 "$SRC/deploy/openclaw/openclaw.s03.json5" "$SRC/deploy/openclaw/exec-approvals.s03.json" "$R/etc/s03/openclaw-templates/"
+SD="$R/etc/systemd/system"
+if [[ $AGENT == openclaw ]]; then
+  say "6/8 OpenClaw 工作区与技能"
+  for a in s03-ops s03-analyst; do
+    install -d -m 0750 "$OC_HOME/.openclaw/workspace-$a"
+    cp -r "$W/$a/." "$OC_HOME/.openclaw/workspace-$a/"
+    fake || chown -R "$OC_USER:$OC_USER" "$OC_HOME/.openclaw/workspace-$a"
+  done
+  install -d -m 0750 "$R/etc/s03/openclaw-templates"
+  install -m 0640 "$SRC/deploy/openclaw/openclaw.s03.json5" "$SRC/deploy/openclaw/exec-approvals.s03.json" "$R/etc/s03/openclaw-templates/"
+  # 从 Hermes 版切回：移除 Hermes 的 drop-in 与告警队列单元
+  fake || systemctl disable --now s03-hermes-alerts.path 2>/dev/null || true
+  rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
+  for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
+else
+  say "6/8 Hermes：一个 agent + 普通子 agent（v2.42）"
+  # 规则与技能都由 root 拥有，agent 只读，不能改自己的规则
+  install -d -m 0755 "$R/srv/s03-agent" "$R/usr/local/share/s03/hermes-skills"
+  install -m 0644 "$H/AGENTS.md" "$R/srv/s03-agent/AGENTS.md"
+  for a in s03-ops s03-analyst s03-research s03-review; do
+    for sk in "$W/$a/skills"/*; do install -D -m 0644 "$sk/SKILL.md" "$R/usr/local/share/s03/hermes-skills/$(basename "$sk")/SKILL.md"; done
+  done
+  install -d -m 0750 "$R/etc/s03/hermes-templates"
+  install -m 0640 "$H/config.s03.yaml" "$R/etc/s03/hermes-templates/"
+  own "root:$OC_USER" "$R/etc/s03/hermes-templates" "$R/etc/s03/hermes-templates/config.s03.yaml"
+  if newfile "$E/hermes.env"; then install -m 0644 "$H/hermes.env.example" "$E/hermes.env"; fi
+  chmod 0644 "$E/hermes.env"                          # 不含密钥；唤醒单元以 agent 用户读入
+  for b in s03-hermes-wake s03-hermes-alerts; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
+  # 告警队列：监控（s03trader）写，agent 只读
+  install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_USER" "$R/var/lib/s03-agent-alerts"
+  OC_HOME_REAL="${OC_HOME#"$R"}"
+  sub() { sed "s#@AGENT_USER@#$OC_USER#g; s#@AGENT_HOME@#$OC_HOME_REAL#g" "$1" > "$2"; chmod 0644 "$2"; }
+  for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do
+    install -d "$SD/$u.d"; sub "$H/systemd/$u.d/hermes.conf" "$SD/$u.d/hermes.conf"
+  done
+  sub "$H/systemd/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.path"
+  sub "$H/systemd/s03-hermes-alerts.service" "$SD/s03-hermes-alerts.service"
+  fake || systemctl daemon-reload
+fi
 
 say "7/8 启用服务与定时器（不启动 freqtrade）"
 if ! fake; then
   systemctl enable s03-freqtrade.service s03-ft-monitor.service s03-ft-gate.service \
     s03-equity-events.timer s03-heartbeat.timer s03-wake-daily.timer s03-wake-weekly.timer
+  [[ $AGENT == hermes ]] && systemctl enable s03-hermes-alerts.path
   systemctl start s03-equity-events.service || echo "（可选）美股财报日历首次生成失败：s03ft status 会显示；只影响美股合约的财报窗口"
   if [[ $WITH_NEWS == 1 ]]; then
     systemctl enable s03-news.timer
@@ -179,8 +219,12 @@ cat <<EOF
 
 部署文件已就位。还需要你本人完成（按顺序）：
   1. 编辑 /etc/s03/ft-trader.env 填入 Binance API Key；/etc/s03/heartbeat.env 填心跳地址。
-  2. 合并 /etc/s03/openclaw-templates/openclaw.s03.json5 到 OpenClaw 配置（hooks.token 用 /etc/s03/openclaw-hooks.env 里的值），
-     导入 exec-approvals.s03.json，然后 openclaw doctor。
+  2. agent（$AGENT）：
+     - openclaw：合并 /etc/s03/openclaw-templates/openclaw.s03.json5 到 OpenClaw 配置（hooks.token 用 /etc/s03/openclaw-hooks.env 里的值），
+       导入 exec-approvals.s03.json，然后 openclaw doctor。
+     - hermes：以 $OC_USER 用户 hermes profile create s03，把 /etc/s03/hermes-templates/config.s03.yaml 合并进这个 profile 的 config.yaml，
+       设置模型后 hermes -p s03 doctor；在 /etc/s03/hermes.env 填 S03_HERMES_DELIVER（结果发到哪里）；
+       monitor.toml 里关掉 [openclaw]、打开 [agent_spool]。说明见 deploy/hermes/README.md。
   3. 首次启动由你执行：systemctl start s03-ft-gate s03-ft-monitor s03-freqtrade，再以 $OC_USER 用户运行 s03ft doctor。
   4. dry_run 默认为 true；改为 false 属于 G9，只能由你在 /etc/s03/ft-config.json 中修改并重启。
   5. （可选）新闻事件守卫（Odaily，不需要密钥）：用 --with-news 重跑本脚本后自检：

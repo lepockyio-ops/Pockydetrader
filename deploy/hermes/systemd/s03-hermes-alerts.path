@@ -1,0 +1,9 @@
+[Unit]
+Description=S03 告警队列有新文件时唤醒 Hermes 版 agent（v2.42）
+
+[Path]
+PathChanged=/var/lib/s03-agent-alerts
+Unit=s03-hermes-alerts.service
+
+[Install]
+WantedBy=multi-user.target

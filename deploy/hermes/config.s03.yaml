@@ -1,0 +1,49 @@
+# Hermes Agent 配置片段（S03，v2.42）：合并进 profile s03 的 config.yaml 后运行 hermes doctor。
+# 键名来自 hermesagent.com 文档（2026-12-12 查阅：security、delegation、tools、configuration、skills）；标了“核对”的请按你的版本确认。
+# 本文件不含任何密钥。模型与提供商用 hermes model / hermes config set 设置。
+
+agent:
+  # 关掉用不到、又会扩大攻击面的工具。唤醒脚本另外用 --toolsets 只开 terminal,file,delegation,skills,todo。
+  disabled_toolsets: [web, search, browser, vision, image_gen, tts, discord, discord_admin, messaging, cronjob, code_execution]
+
+skills:
+  external_dirs: [/usr/local/share/s03/hermes-skills]   # root 拥有、agent 只读（核对：external_dirs 是否支持绝对路径列表）
+
+terminal:
+  backend: local                 # 要在主机上运行 s03ft（其中的 sudo 受 sudoers 限定）
+  cwd: /srv/s03-agent            # 定时任务 / 网关的工作目录；命令行唤醒由 s03-hermes-wake 先 cd 到这里
+  docker_forward_env: []
+
+approvals:
+  mode: manual                   # 交互时危险命令都要人确认
+  single_query_mode: deny        # 唤醒用的是 --oneshot：危险命令一律拒绝
+  cron_mode: deny
+  unattended_mode: deny
+  # 黑名单（fnmatch，大小写不敏感，在 YOLO 与 mode: off 之前检查）。Hermes 没有“只允许这些命令”的白名单，
+  # 所以这里只能挡住明显不该做的事；真正的权限边界是 sudoers 与文件权限。
+  deny:
+    - "freqtrade trade*"
+    - "*forceenter*"
+    - "*forceexit*"
+    - "*/api/v1/force*"
+    - "sudo *"
+    - "su *"
+    - "systemctl *"
+    - "journalctl *"
+    - "*/etc/s03*"
+    - "*fw_kill*"
+    - "*dry_run*"
+    - "*--by human*"
+    - "*--approver*"
+    - "*gate resume*"
+    - "git push*"
+    - "pip install*"
+    - "hermes skills install*"
+    - "hermes config*"
+    - "crontab*"
+
+delegation:
+  max_concurrent_children: 4     # 研究矩阵最多 4 格并行（与 OpenClaw 版相同）
+  max_spawn_depth: 1             # 只嵌套 1 层
+  orchestrator_enabled: false    # 子 agent 不能再派生
+  child_timeout_seconds: 1800
