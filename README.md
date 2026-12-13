@@ -372,7 +372,7 @@ freqtrade 按策略周期取 K 线，另取日线（趋势过滤、净敞口的 
 | 复盘 | 每笔交易的入场计划都记 `g=`（不论开关）；按开仓时的“行情 × 方向”拆分：`s03ft metrics`（`by_regime`，笔数、胜率、每笔 R、盈亏）、研究矩阵逐笔表、组合回测结果（`by_regime`，v2.38；R 未知的不计入平均 R，v2.36 以前的交易归入 unrecorded） |
 | 单币趋势（v2.39） | 两级趋势：市场级看上面的 `regime`，单币级 `fw_regime.asset`（日线 收盘 > EMA50 > EMA150 = 领先，反之落后，其余中性；50 / 150 是示例值）。每笔入场计划记 `a=`，复盘按“分桶 × 方向”拆分（`by_asset`）。只记录，不拦信号 |
 | 波动状态（v2.46） | `fw_regime.vol`：`{"atr": 14, "lookback": 365, "high_pct": 0.7, "risk_scale": {"high": 1.0, "low": 1.0}}`（示例值）。参考标的同 `regime`，每根 K 线带 `regime_vol` 列（1 高 / 0 低 / NaN 未知），百分位用中位秩（波动一直不变时约 0.5，不算高）。日线不够 lookback + atr 根时为未知，只影响记录。入场计划记 `v=`（h / l / ?），复盘 `by_vol`（`s03ft metrics`、组合回测结果）。`risk_scale` 在 (0, 1] 之间，按开仓时的波动缩小单笔风险，和 `params` 的 `risk_scale` 相乘。不按波动切换策略 |
-| 资产类别参考（v2.46） | `fw_regime.class_reference`：`{"us_equity": "QQQ/USDT:USDT"}` 时美股永续的行情和波动看 QQQ 永续（OKX `QQQ-USDT-SWAP`），不看个股自己；没写的类别仍看自己，默认 `{}`。仓库里的 OKX 配置（sim / test / testnet）已设成看 QQQ 永续（用户决定 2026-12-12），Binance、Hyperliquid 配置不设；你服务器上的 `/etc/s03/ft-config.json` 要自己加这一项。参考合约的日线框架自动订阅。注意：OKX 的 `SPX-USDT-SWAP` 是 SPX6900 meme 币，不是标普 500 |
+| 资产类别参考（v2.46） | `fw_regime.class_reference`：`{"us_equity": "QQQ/USDT:USDT"}` 时美股永续的行情和波动看 QQQ 永续（OKX `QQQ-USDT-SWAP`），不看个股自己；没写的类别仍看自己，默认 `{}`。仓库里的 OKX 配置（sim / test / testnet）和 Binance 配置（sim / testnet，v2.48）已设成看 QQQ 永续（用户决定 2026-12-12），Hyperliquid 配置不设；美股合约靠 `us_equity.auto_tradfi` 按交易所的 TradFi 标记自动归类；你服务器上的 `/etc/s03/ft-config.json` 要自己加这一项。参考合约的日线框架自动订阅。注意：OKX 的 `SPX-USDT-SWAP` 是 SPX6900 meme 币，不是标普 500 |
 | 状态切换提醒（v2.46） | `fw_regime.notify`（默认 true）：实盘 / dry-run 里参考标的最新已收盘日线的状态（方向或波动）和上次不同，写一行 JSON 到 `user_data/logs/fw_regime_events.jsonl` 并调用 freqtrade 的消息（配了 Telegram 时收到）。启动后第一次不算切换；回测不写。监控 `regime_events_file` 指向这个文件时转给 agent（warning，`regime_change`） |
 | 选股 / 选币（v2.39） | `fw_selection`（原 `luk_selection`）由框架对所有策略统一调用，默认关闭（MartinLukML05 默认打开）；规则和示例值见 `docs/REFERENCE.md`。对比用 `-c examples/configs/fw_selection_on.json` |
 
@@ -641,7 +641,7 @@ Bybit、Bitget、Gate 的模拟盘配置在 v2.41 删除（用户决定 2026-12-
 |---|---|
 | `shock_1m` / `range_15m` | 1 分钟急涨急跌、15 分钟振幅异常 |
 | `near_stop` | 价格接近止损 |
-| `stop_missing` | 持仓没有止损单 |
+| `stop_missing` | 持仓没有止损单，持续 60 秒以上（`stop_missing_grace_s`，v2.48 由 20 秒放宽，用户设定） |
 | `entry_partial_stuck` | 部分成交的入场单长时间撤不掉（critical） |
 | `bot_stopped` | 机器人 STOPPED 且有持仓（critical） |
 | `ft_status_stale` / `feed_stale` | freqtrade 状态或行情不再更新 |
