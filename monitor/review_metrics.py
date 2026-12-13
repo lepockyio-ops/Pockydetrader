@@ -61,11 +61,16 @@ def compute(trades: list[dict]) -> dict:
     for t in ordered:
         if "vol" in t:
             by_vol[f"{t.get('regime', '未记录')}·{t['vol']}·{'short' if t.get('is_short') else 'long'}"].append(t)
+    by_breadth = defaultdict(list)                               # v2.49：按开仓时的市场广度（入场计划里的 b=）
+    for t in ordered:
+        if "breadth" in t:
+            by_breadth[f"{t['breadth']}·{'short' if t.get('is_short') else 'long'}"].append(t)
     return {"total": stats(ordered), "by_coin": {c: stats(v) for c, v in sorted(by.items())},
             "by_tag": {k: stats(v) for k, v in sorted(by_tag.items())},
             "by_regime": {k: stats(v) for k, v in sorted(by_regime.items())},
             "by_asset": {k: stats(v) for k, v in sorted(by_asset.items())},
             "by_vol": {k: stats(v) for k, v in sorted(by_vol.items())},
+            "by_breadth": {k: stats(v) for k, v in sorted(by_breadth.items())},
             "evidence": "已核验事实（由日志或交易记录逐笔计算）；n < 30 时任何结论都属证据不足"}
 
 
@@ -88,6 +93,9 @@ def to_markdown(m: dict, title: str) -> str:
     if m.get("by_vol"):
         lines += ["", "| 开仓时行情·波动·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
         lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_vol"].items()]
+    if m.get("by_breadth"):
+        lines += ["", "| 开仓时市场广度·方向 | 笔数 | 胜率 | 期望值（R） | 盈亏 |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {k} | {v['n']} | {v['win_rate']} | {v['expectancy_r']} | {v['pnl']} |" for k, v in m["by_breadth"].items()]
     t = m["total"]
     if t.get("r_unknown"):
         lines += ["", f"初始风险没有记录 {t['r_unknown']} 笔（净盈亏 {t['r_unknown_pnl']}）：期望值（R）只按有记录的 {t['r_known']} 笔计算，"
@@ -194,6 +202,7 @@ def from_freqtrade(trades: list[dict], init_risk: dict[int, float] | None = None
                     "close_time": t.get("close_date"), "tag": strategy_tag(t.get("enter_tag")),
                     "regime": entry_regime(t.get("enter_tag")), "asset": entry_asset(t.get("enter_tag")),
                     "vol": entry_vol(t.get("enter_tag")),
+                    "breadth": entry_breadth(t.get("enter_tag")),
                     "is_short": bool(t.get("is_short"))})
     return out
 
@@ -213,6 +222,15 @@ def _plan_field(enter_tag, key: str) -> str | None:
 
 
 VOL_NAMES = {"h": "高波动", "l": "低波动", "?": "未知"}
+
+
+BREADTH_NAMES = {"u": "广度向上", "m": "广度分化", "d": "广度向下", "?": "未知"}
+
+
+def entry_breadth(enter_tag) -> str:
+    """入场计划里开仓时的市场广度（v2.49 的 b= 字段）；v2.49 以前的交易记为“未记录”。"""
+    v = _plan_field(enter_tag, "b")
+    return "未记录" if v is None else BREADTH_NAMES.get(v, "未知")
 
 
 def entry_vol(enter_tag) -> str:
