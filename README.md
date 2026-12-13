@@ -205,7 +205,7 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | `/etc/s03/ft-trader.env` | 交易所 API Key、freqtrade API 账号 | 只能是你 |
 | `/etc/s03/testnet-<交易所>.env` 或 `~/.config/s03/testnet-<交易所>.env` | 官方模拟盘凭据，权限 600 | 只能是你 |
 | `/etc/s03/heartbeat.env` | 外部心跳地址 | 你 |
-| `monitor/monitor.toml`（由 `monitor.example.toml` 复制） | 告警阈值、重点盯行情的交易对（止损缺失、部分成交等持仓类告警覆盖全部持仓） | 你 |
+| `monitor/monitor.toml`（由 `monitor.example.toml` 复制） | 告警阈值、行情来源 `venue`（默认跟 freqtrade 的交易所）、总要盯的交易对 `pairs`（持仓的交易对自动加入，v2.50） | 你 |
 | Hermes 配置（把 `/etc/s03/hermes-templates/config.s03.yaml` 的几项追加进你的 `~/.hermes/config.yaml`）、`/etc/s03/hermes.env` | 模型、结果发到哪里 | 你 |
 | OpenClaw 配置（`--agent openclaw` 时合并 `deploy/openclaw/openclaw.s03.json5`） | hooks token、模型 id | 你 |
 
@@ -637,7 +637,12 @@ Bybit、Bitget、Gate 的模拟盘配置在 v2.41 删除（用户决定 2026-12-
 
 ### 监控告警
 
-`s03-ft-monitor` 是独立进程：
+`s03-ft-monitor` 是独立进程。v2.50 起（全量审核 A10，用户决定 2026-12-13）：
+
+- **行情跟着交易所走**：`venue = "auto"`（默认）时按 freqtrade 当前的交易所取行情，支持 Binance USDⓈ-M 和 OKX 永续；参考价（`ref_deviation`）取另一家。其他交易所照旧按 Binance 取，并在日志里报错。仓库默认配置仍是 Binance。
+- **自动盯持仓**：`follow_positions = true`（默认）时，配置里的 `pairs` 加上 freqtrade 当前所有持仓的交易对一起监控，持仓变了自动预热、重新订阅。v2.50 以前只盯 `pairs` 里写死的 5 个币，其他持仓的“接近止损”、急涨急跌等价格类告警不会触发（`stop_missing` 等看 freqtrade 状态的告警不受影响）。
+
+告警规则：
 
 | 规则 | 含义 |
 |---|---|

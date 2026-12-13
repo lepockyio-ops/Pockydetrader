@@ -3,9 +3,10 @@
   python monitor/run_monitor.py alerts -c monitor/monitor.toml
 
 数据来源（全部只读）：
-  - Binance USDⓈ-M WebSocket（/market 路径）：kline_1m、kline_15m、markPrice@1s（含资金费率）
-  - Binance REST（启动时预热）：最近 1,500 根 1 分钟 K 线、20 根 15 分钟 K 线、近 30 天资金费率
-  - OKX 公开 ticker（每 60 秒）：参考价偏离
+  - 行情交易所（v2.50：venue = auto 时跟 freqtrade 当前的交易所走；支持 Binance USDⓈ-M、OKX 永续，见 venues.py）：
+    WebSocket 1 分钟 / 15 分钟 K 线、标记价与资金费率；启动和新增交易对时用 REST 预热
+  - 另一家交易所的公开最新价（每 60 秒）：参考价偏离
+  - 盯哪些币（v2.50）：配置里的 pairs + freqtrade 当前所有持仓的交易对，持仓变了自动重新订阅
   - freqtrade REST API GET /api/v1/status（每 10 秒）：持仓、初始止损、交易所端止损单是否在场
 
 告警写入 monitor/var/alerts.jsonl；符合限流的再交给 OpenClaw 分析。
@@ -27,9 +28,9 @@ from alerts_core import SEV_CRIT, SEV_INFO, SEV_WARN, Alert, AlertConfig, AlertE
 from agent_spool import SpoolConfig, SpoolNotifier
 from openclaw_notify import OpenClawConfig, OpenClawNotifier
 from sdnotify import notify
+from venues import FEEDS, REFERENCE, make_feed
 
 FAPI = "https://fapi.binance.com"
-OKX = "https://www.okx.com/api/v5/market/ticker"
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,8 @@ class AutoPauseConfig:
 @dataclass(frozen=True)
 class MonitorConfig:
     pairs: tuple[str, ...] = ("BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "BNB/USDT:USDT", "HYPE/USDT:USDT")
+    venue: str = "auto"                                       # v2.50（A10）：auto = 跟 freqtrade 当前的交易所；也可写 binance / okx
+    follow_positions: bool = True                             # v2.50：持仓的交易对自动加入监控（不在 pairs 里也盯）
     ws_base: str = "wss://fstream.binance.com/market/stream"   # Binance 2026 年起的新路径；以官方公告为准
     rest_base: str = FAPI
     ft_api_url: str = "http://127.0.0.1:8080"                 # freqtrade api_server 地址
@@ -89,6 +92,11 @@ def symbol(pair: str) -> str:
 
 def coin_of(pair: str) -> str:
     return pair.split("/")[0]
+
+
+def open_pairs(trades: list[dict]) -> list[str]:
+    """freqtrade /status 里未平仓交易的交易对（v2.50：监控自动盯持仓）。"""
+    return sorted({str(t["pair"]) for t in trades if t.get("is_open") and t.get("pair")})
 
 
 class Journal:
@@ -168,8 +176,12 @@ def partial_entries_from_ft(trades: list[dict]) -> list[PartialEntryView]:
 class BinanceMonitor:
     def __init__(self, cfg: MonitorConfig):
         self.cfg = cfg
-        self.coins = [coin_of(p) for p in cfg.pairs]
-        self.sym2coin = {symbol(p).lower(): coin_of(p) for p in cfg.pairs}
+        if cfg.venue != "auto" and cfg.venue not in FEEDS:
+            raise ValueError(f"venue 只能是 auto 或 {' / '.join(FEEDS)}")
+        self.venue = "binance" if cfg.venue == "auto" else cfg.venue   # auto：先按 Binance，读到 freqtrade 的交易所后切换
+        self.feed = self._make_feed(self.venue)
+        self.pairs: list[str] = []
+        self._set_pairs(list(cfg.pairs))
         self.engine = AlertEngine(cfg.alerts)
         self.journal = Journal(cfg.journal_path)
         if cfg.agent_spool.enabled and cfg.openclaw.enabled:
@@ -184,6 +196,52 @@ class BinanceMonitor:
         self.mark: dict[str, dict] = {}
         self.next_funding: dict[str, int] = {}
         self.ws = None
+        self._sockets: list = []
+        self._ws_gen = 0
+        self._seeded: set = set()
+
+    # ------------------------------------------------------------------ 行情来源与交易对（v2.50，A10）
+    def _make_feed(self, name: str):
+        return make_feed(name, self.cfg.ws_base, self.cfg.rest_base) if name == "binance" else make_feed(name)
+
+    def _set_pairs(self, pairs: list[str]) -> None:
+        self.pairs = sorted(dict.fromkeys(pairs))
+        self.coins = [coin_of(p) for p in self.pairs]
+        self.sym2coin = {self.feed.symbol(p).upper(): coin_of(p) for p in self.pairs}
+
+    def sync_pairs(self, trades: list[dict]) -> bool:
+        """配置的 pairs + 当前持仓的交易对；有变化就预热新增的并重连。返回是否有变化。"""
+        want = sorted({*self.cfg.pairs, *(open_pairs(trades) if self.cfg.follow_positions else [])})
+        if want == self.pairs:
+            return False
+        added = [p for p in want if p not in self.pairs]
+        self.journal.write("pairs", venue=self.venue, added=added, removed=[p for p in self.pairs if p not in want])
+        with self.lock:
+            self._set_pairs(want)
+        self.seed([p for p in added if p not in self._seeded])
+        self.reconnect()
+        return True
+
+    def sync_venue(self, exchange_name) -> bool:
+        """venue = auto：freqtrade 的交易所（show_config 的 exchange）变了就切换行情来源。返回是否切换。"""
+        if self.cfg.venue != "auto" or not exchange_name:
+            return False
+        name = str(exchange_name).lower()
+        if name == self.venue:
+            return False
+        if name not in FEEDS:
+            if getattr(self, "_venue_warned", None) != name:
+                self._venue_warned = name
+                self.journal.write("error", where="venue", error=f"监控不支持 {name}，仍按 {self.venue} 取行情")
+            return False
+        self.journal.write("venue", old=self.venue, new=name)
+        with self.lock:
+            self.venue, self.feed = name, self._make_feed(name)
+            self._set_pairs(self.pairs)
+            self._seeded = set()
+        self.seed()
+        self.reconnect()
+        return True
 
     # ------------------------------------------------------------------ 告警出口
     def auto_pause(self, a: Alert) -> bool:
@@ -311,88 +369,125 @@ class BinanceMonitor:
 
     # ------------------------------------------------------------------ 消息解析（便于测试）
     def on_message(self, raw: str) -> None:
-        msg = json.loads(raw)
-        d = msg.get("data", msg)
-        ev = d.get("e")
-        coin = self.sym2coin.get(str(d.get("s", "")).lower())
-        if not coin:
+        """交易所原始消息 → 适配器统一的事件（venues.py）→ 告警引擎。"""
+        try:
+            events = self.feed.parse(raw, self.sym2coin)
+        except (ValueError, KeyError, TypeError, IndexError):
             return
         with self.lock:
-            if ev == "kline":
-                k = d["k"]
-                close = float(k["c"])
-                self.engine.on_price(coin, close)
-                if not k.get("x"):                                   # 只用已收盘的 K 线
-                    return
-                t = int(k["t"]) / 1000
-                if k["i"] == "1m":
-                    self.handle(self.engine.on_bar_1m(coin, t, close))
-                elif k["i"] == "15m":
-                    self.handle(self.engine.on_bar_15m(coin, t, float(k["h"]), float(k["l"]), close))
-            elif ev == "markPriceUpdate":
-                prev_msg = self.mark.get(coin)
-                self.mark[coin] = d
-                self.engine.on_price(coin, float(d["p"]))
-                nft = int(d.get("T") or 0)
-                prev = self.next_funding.get(coin)
-                self.next_funding[coin] = nft
-                if prev is not None and nft > prev and prev_msg:     # 一期资金费刚结算：记录结算前最后一次的费率
-                    self.handle(self.engine.on_funding(coin, float(prev_msg.get("r", 0))))
+            for ev in events:
+                kind, coin = ev[0], ev[1]
+                if kind == "price":
+                    self.engine.on_price(coin, ev[2])
+                elif kind == "bar":
+                    _, _, iv, t, h, lo, c = ev
+                    if iv == "1m":
+                        self.handle(self.engine.on_bar_1m(coin, t, c))
+                    elif iv == "15m":
+                        self.handle(self.engine.on_bar_15m(coin, t, h, lo, c))
+                elif kind == "mark":
+                    _, _, px, nft, rate = ev
+                    m = self.mark.setdefault(coin, {})
+                    if px is not None:
+                        m["p"] = px
+                        self.engine.on_price(coin, px)
+                    if nft is not None:
+                        prev, prev_rate = self.next_funding.get(coin), m.get("r")
+                        self.next_funding[coin] = nft
+                        if prev is not None and nft > prev and prev_rate is not None:   # 一期资金费刚结算：记录结算前最后一次的费率
+                            self.handle(self.engine.on_funding(coin, float(prev_rate)))
+                        m["r"] = rate
 
     # ------------------------------------------------------------------ 预热
-    def seed(self) -> None:
-        for p in self.cfg.pairs:
-            c, sym = coin_of(p), symbol(p)
+    def seed(self, pairs: list[str] | None = None) -> None:
+        """预热（启动、切换交易所、新增交易对时）。只清掉这些币的告警冷却记录。"""
+        todo = self.pairs if pairs is None else pairs
+        for p in todo:
+            c = coin_of(p)
             try:
-                fr = requests.get(f"{self.cfg.rest_base}/fapi/v1/fundingRate",
-                                  params={"symbol": sym, "limit": 90}, timeout=10).json()
-                self.engine.seed_funding(c, [x["fundingRate"] for x in fr])
-                k1 = requests.get(f"{self.cfg.rest_base}/fapi/v1/klines",
-                                  params={"symbol": sym, "interval": "1m", "limit": 1500}, timeout=15).json()
-                for b in k1[:-1]:
-                    self.engine.on_bar_1m(c, b[0] / 1000, float(b[4]))
-                k15 = requests.get(f"{self.cfg.rest_base}/fapi/v1/klines",
-                                   params={"symbol": sym, "interval": "15m", "limit": 20}, timeout=15).json()
-                for b in k15[:-1]:
-                    self.engine.on_bar_15m(c, b[0] / 1000, float(b[2]), float(b[3]), float(b[4]))
+                d = self.feed.seed(p)
+                with self.lock:
+                    self.engine.seed_funding(c, d["funding"])
+                    for t, close in d["bars_1m"]:
+                        self.engine.on_bar_1m(c, t, close)
+                    for t, h, lo, close in d["bars_15m"]:
+                        self.engine.on_bar_15m(c, t, h, lo, close)
+                self._seeded.add(p)
             except Exception as e:
-                self.journal.write("error", where="seed", coin=c, error=repr(e))
-        self.engine._last_fire.clear()
+                self.journal.write("error", where="seed", venue=self.venue, coin=c, error=repr(e))
+        with self.lock:
+            for k in [k for k in self.engine._last_fire if k[0] in {coin_of(p) for p in todo}]:
+                del self.engine._last_fire[k]
 
     # ------------------------------------------------------------------ WebSocket（自动重连）
     def ws_url(self) -> str:
-        streams = []
-        for p in self.cfg.pairs:
-            s = symbol(p).lower()
-            streams += [f"{s}@kline_1m", f"{s}@kline_15m", f"{s}@markPrice@1s"]
-        return f"{self.cfg.ws_base}?streams=" + "/".join(streams)
+        specs = self.feed.ws_specs(self.pairs)
+        return specs[0][0] if specs else ""
 
-    def ws_loop(self) -> None:
+    def _ws_thread(self, gen: int, idx: int) -> None:
         import websocket                                             # websocket-client
 
         backoff = 1
-        while True:
-            self.ws = websocket.WebSocketApp(self.ws_url(), on_message=lambda ws, m: self.on_message(m),
-                                             on_error=lambda ws, e: self.journal.write("ws_error", error=repr(e)))
-            self.journal.write("ws_connect")
+        while gen == self._ws_gen:
+            specs = self.feed.ws_specs(self.pairs)
+            if idx >= len(specs):
+                return
+            url, subs = specs[idx]
+            stop = threading.Event()
+
+            def on_open(ws, subs=subs, stop=stop):
+                for m in subs:
+                    ws.send(m)
+                if self.feed.ping_s:
+                    def pinger():
+                        while not stop.wait(self.feed.ping_s):
+                            try:
+                                ws.send("ping")
+                            except Exception:                    # noqa: BLE001
+                                return
+                    threading.Thread(target=pinger, daemon=True).start()
+
+            ws = websocket.WebSocketApp(url, on_open=on_open, on_message=lambda w, m: self.on_message(m),
+                                        on_error=lambda w, e: self.journal.write("ws_error", venue=self.venue, error=repr(e)))
+            self._sockets.append(ws)
+            self.ws = ws
+            self.journal.write("ws_connect", venue=self.venue, stream=idx)
             t0 = time.time()
-            self.ws.run_forever(ping_interval=60, ping_timeout=20)  # Binance 每 24 小时会主动断开
+            ws.run_forever(ping_interval=60, ping_timeout=20)        # Binance 每 24 小时会主动断开
+            stop.set()
             backoff = 1 if time.time() - t0 > 60 else min(backoff * 2, 60)
             time.sleep(backoff)
 
+    def start_ws(self) -> None:
+        gen = self._ws_gen
+        for i in range(len(self.feed.ws_specs(self.pairs))):
+            threading.Thread(target=self._ws_thread, args=(gen, i), name=f"{self.venue}-ws-{i}", daemon=True).start()
+
     def reconnect(self) -> None:
-        try:
-            if self.ws:
-                self.ws.close()                                      # ws_loop 会自动重连
-        except Exception:
-            pass
+        """关闭现有连接，按当前交易所和交易对重新连接（新一代线程；旧线程看到代数变了就退出）。"""
+        self._ws_gen += 1
+        old, self._sockets = self._sockets, []
+        for ws in old:
+            try:
+                ws.close()
+            except Exception:                                        # noqa: BLE001
+                pass
+        if getattr(self, "_running", False):
+            self.start_ws()
 
     # ------------------------------------------------------------------ 主循环
     def run_forever(self) -> None:
+        try:                                                         # v2.50：先确定交易所和持仓，再预热，避免预热错交易所
+            self.sync_venue((self.ft.get("show_config") or {}).get("exchange"))
+            with self.lock:
+                self._set_pairs(sorted({*self.cfg.pairs, *(open_pairs(self.ft.get("status")) if self.cfg.follow_positions else [])}))
+        except Exception as e:                                       # noqa: BLE001
+            self.journal.write("error", where="startup_ft", error=type(e).__name__)
         self.seed()
         self.notifier.start()
         self.start_webhook_server()
-        threading.Thread(target=self.ws_loop, name="binance-ws", daemon=True).start()
+        self._running = True
+        self.start_ws()
         notify("READY=1")
         last_ref, stale_since = 0.0, None
         while True:
@@ -412,9 +507,13 @@ class BinanceMonitor:
                 if ft_ok and now - getattr(self, "_last_state_ts", 0.0) >= self.cfg.ref_every_s:
                     self._last_state_ts = now
                     try:
-                        state = self.ft.get("show_config").get("state")      # v2.21：STOPPED 时框架离场保护全停
+                        sc = self.ft.get("show_config")
+                        state = sc.get("state")                              # v2.21：STOPPED 时框架离场保护全停
+                        self.sync_venue(sc.get("exchange"))                  # v2.50：跟着 freqtrade 的交易所走
                     except Exception as e:                                  # noqa: BLE001
                         self.journal.write("error", where="ft_show_config", error=type(e).__name__)
+                if ft_ok:
+                    self.sync_pairs(trades)                                  # v2.50：持仓的交易对自动加入监控
                 with self.lock:
                     self.handle(self.engine.check_ft_status(ft_ok, now))
                     if ft_ok:
@@ -435,14 +534,14 @@ class BinanceMonitor:
                         self.handle(self.read_regime_events())
                 if now - last_ref >= self.cfg.ref_every_s:
                     last_ref = now
-                    for c in self.coins:
+                    ref_feed = self._make_feed(REFERENCE[self.venue])        # 参考价取另一家交易所
+                    for p in list(self.pairs):
                         try:
-                            r = requests.get(OKX, params={"instId": f"{c}-USDT-SWAP"}, timeout=10)
-                            ref = float(r.json()["data"][0]["last"])
+                            ref = ref_feed.last_price(p)
                         except Exception:
-                            continue
+                            continue                                         # 另一家没有这个合约（例如部分美股永续）：跳过
                         with self.lock:
-                            self.handle(self.engine.on_ref_price(c, ref, now))
+                            self.handle(self.engine.on_ref_price(coin_of(p), ref, now))
                 lus = [self.engine.stats[c].last_update for c in self.coins if c in self.engine.stats]
                 if not lus or min(x or 0 for x in lus) < now - 60:
                     stale_since = stale_since or now

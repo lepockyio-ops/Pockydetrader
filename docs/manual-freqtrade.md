@@ -1,4 +1,4 @@
-# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · v2.49）
+# 交易框架模板手册（freqtrade · 默认策略 MartinLukPullback · v2.50）
 
 本手册描述**当前代码**的行为。旧版 S-03 策略（S03Strategy、日线 9 日 EMA、3R/5R 分批、4 个标的等）只存在于 git 历史 v1.x，与本模板无关。
 命令细节以 `README.md` 为准；框架接口见 `docs/FRAMEWORK.md`；研究与统计口径见 `docs/RESEARCH_LAB.md`；已知问题见 `docs/REFERENCE.md`。
@@ -150,6 +150,7 @@ freqtrade 回测按 K 线内成交假设，不模拟排队、冲击与完整的�
 | v2.47 | Hermes 实机自检第 3 项（两层子 agent）改用任务类型 `s03-selfcheck`：实机运行时主 agent 按规则拒绝了没写任务类型的派生请求（规则本身生效）。新增角色模板 `roles/s03-selfcheck.md`（只派 1 个叶子回口令，不执行命令），主 agent 规则表加一行。交易行为不变 |
 | v2.48 | 按 dry-run 实测调整（用户决定 2026-12-12）：止损缺失告警的等待时间 `stop_missing_grace_s` 由 20 秒放宽到 60 秒（实测成交后止损晚挂 21.6 秒就触发了自动暂停）；Binance 配置（sim / testnet）的美股永续也看 QQQ 永续（`fw_regime.class_reference`），美股合约照旧由 `auto_tradfi` 自动归类、按美股规则管。已部署的 `/etc/s03` 配置不会被覆盖，需手动改 |
 | v2.49 | 全量审核 A7 市场广度（用户决定 2026-12-12）：同类别白名单里单币趋势为领先、落后的占比 → 广度向上 / 分化 / 广度向下（30% / 30%，至少 5 个，示例值），每根 K 线带 `regime_breadth`，入场计划记 `b=`，复盘加 `by_breadth`。`fw_regime.breadth.combine` 打开后，上涨但广度不向上、下跌但广度不向下改判为震荡；默认关闭，交易行为不变 |
+| v2.50 | 全量审核 A10（用户决定 2026-12-13）：监控的行情来源跟着 freqtrade 的交易所走（`venue = "auto"`，支持 Binance USDⓈ-M、OKX 永续，新增 `monitor/venues.py`；参考价取另一家），并自动盯所有持仓的交易对（`follow_positions`），修正以前只盯写死的 5 个币、其他持仓的价格类告警不触发的问题。仓库默认配置仍是 Binance。交易行为不变 |
 
 ## 来源
 
