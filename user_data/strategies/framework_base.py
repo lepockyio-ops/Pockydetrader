@@ -821,7 +821,8 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
                     daily[p] = d
             for k in [k for k in cache if k[0] == cls]:
                 del cache[k]
-            cache[key] = RG.daily_breadth(daily, st) if daily else None
+            elig = {p: e for p, e in ((p, self._pit_daily(p, d)) for p, d in daily.items()) if e is not None}   # v2.51
+            cache[key] = RG.daily_breadth(daily, st, elig or None) if daily else None
         return cache[key]
 
     def regime_vol_daily(self, ref: str) -> DataFrame | None:
@@ -999,6 +1000,18 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         except Exception:                                   # noqa: BLE001
             return None
 
+    def _pit_listed_from(self, pair: str):
+        """按当时的上市天数过滤时，这个交易对从哪天起算“已上市”：本地日线的第一根；
+        日线从全体最早的日期就开始（下载起点早于它上市前），按“一直已上市”处理，返回 None。"""
+        first = self._first_daily(pair)
+        if "global" not in FrameworkStrategy._pit_start:
+            firsts = [f for f in (self._first_daily(p) for p in self.dp.current_whitelist()) if f is not None]
+            FrameworkStrategy._pit_start["global"] = min(firsts) if firsts else None
+        g = FrameworkStrategy._pit_start["global"]
+        if first is not None and (g is None or first > g + pd.Timedelta(days=1)):
+            return first
+        return None
+
     def _pit_ok(self, df: DataFrame, pair: str, vol24: pd.Series, pit: dict) -> pd.Series:
         """回测时按当时的条件选币：过去 24 小时成交额 ≥ min_quote_volume，且已上市 ≥ min_days_listed 天。
         上市日按本地日线的第一根推断；某个币的日线从全体最早的日期就开始，说明数据下载起点早于它上市前，按“已上市足够久”处理。"""
@@ -1008,14 +1021,35 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             keep &= vol24.fillna(0) >= float(mv)
         md = pit.get("min_days_listed")
         if md:
-            first = self._first_daily(pair)
-            if "global" not in FrameworkStrategy._pit_start:
-                firsts = [f for f in (self._first_daily(p) for p in self.dp.current_whitelist()) if f is not None]
-                FrameworkStrategy._pit_start["global"] = min(firsts) if firsts else None
-            g = FrameworkStrategy._pit_start["global"]
-            if first is not None and (g is None or first > g + pd.Timedelta(days=1)):
+            first = self._pit_listed_from(pair)
+            if first is not None:
                 keep &= pd.to_datetime(df["date"], utc=True) >= first + pd.Timedelta(days=float(md))
         return keep
+
+    def _pit_daily(self, pair: str, d: DataFrame) -> pd.Series | None:
+        """v2.51（幸存者偏差）：日线逐日是否满足当时的条件（fw_pit_filters），给选币排名和市场广度的成员池用。
+        当天成交额（日线成交量换算成计价币，与 VolumePairList 同一算法）≥ min_quote_volume，且已上市 ≥ min_days_listed 天。
+        只在回测 / 研究、且配置带 fw_pit_filters 时生效；否则返回 None（成员池不过滤，与实盘一致：实盘的白名单本身就是当时的）。
+        返回以日期为索引的布尔序列。"""
+        pit = (getattr(self, "config", None) or {}).get("fw_pit_filters")
+        if not pit or self._runmode() not in RESEARCH_RUNMODES or d is None or d.empty:
+            return None
+        dates = pd.DatetimeIndex(pd.to_datetime(d["date"], utc=True))
+        ok = pd.Series(True, index=dates)
+        mv = pit.get("min_quote_volume")
+        if mv:
+            cs, is_quote = self._sel_volume_mode(pair)
+            v = d["volume"].astype(float).to_numpy()
+            qv = v if is_quote else v * ((d["high"] + d["low"] + d["close"]).astype(float) / 3).to_numpy() * float(cs)
+            ok &= pd.Series(qv, index=dates).fillna(0) >= float(mv)
+        md = pit.get("min_days_listed")
+        if md:
+            first = self._pit_listed_from(pair)
+            if first is not None:
+                t0 = pd.Timestamp(first)
+                t0 = t0.tz_localize("UTC") if t0.tzinfo is None else t0.tz_convert("UTC")
+                ok &= pd.Series(dates >= t0 + pd.Timedelta(days=float(md)), index=dates)
+        return ok
 
     def _record_signals(self, pair: str | None, df: DataFrame, m: pd.Series, vol24: pd.Series) -> None:
         """登记信号：{交易对: {信号时间戳: (优先级, 24 小时成交额, 做空, 收盘价, 计划止损)}}。优先级 = 策略的 fw_priority 列（越大越优先，没写为 0）。"""
@@ -1102,16 +1136,28 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
     def _btc_pair(self, pair: str) -> str:
         return "BTC/" + pair.split("/", 1)[1] if "/" in pair else pair
 
-    def _beta(self, pair: str, now: datetime | None) -> float:
-        """对 BTC 的 β（30 日日收益）。BTC 自己为 1；数据不足时按 1；结果限制在 0–3。"""
-        btc = self._btc_pair(pair)
-        if N.coin_of(pair) == "BTC":
+    def _exposure_ref(self, pair: str) -> str | None:
+        """净敞口按谁折算 β（v2.51）：加密货币对 BTC；资产类别（美股永续等）对 fw_regime.class_reference 指定的合约
+        （例如 QQQ 永续），没指定时 None（β 按 1）。"""
+        cls = self.asset_class(pair)
+        if not cls:
+            return self._btc_pair(pair)
+        try:
+            return self.regime_settings()["class_reference"].get(cls) or None
+        except Exception:                                   # noqa: BLE001
+            return None
+
+    def _beta(self, pair: str, now: datetime | None, ref: str | None = None) -> float:
+        """对参考标的的 β（30 日日收益）：默认参考 BTC（加密货币）；ref 指定时对 ref（v2.51：美股对 QQQ）。
+        参考标的自己为 1；没有参考标的或数据不足时按 1；结果限制在 0–3。"""
+        ref = ref or self._btc_pair(pair)
+        if pair == ref or (ref == self._btc_pair(pair) and N.coin_of(pair) == "BTC"):
             return 1.0
         cache = getattr(self, "_beta_cache", {})
-        key = (pair, _utc(now).floor("D") if now is not None else None)
+        key = (pair, ref, _utc(now).floor("D") if now is not None else None)
         if key in cache:
             return cache[key]
-        r, b = self._daily_returns(pair, now), self._daily_returns(btc, now)
+        r, b = self._daily_returns(pair, now), self._daily_returns(ref, now)
         beta = 1.0
         if r is not None and b is not None:
             j = pd.concat([r, b], axis=1).dropna()
@@ -1121,24 +1167,38 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         self._beta_cache = cache
         return beta
 
+    def _net_exposure_cap(self, pair: str):
+        """这个交易对所在类别的净敞口上限（v2.51）：加密货币用 fw_limits / 策略的 max_net_exposure_r；
+        资产类别（美股永续等）只有在 fw_asset_classes.<类别>.params 里单独设了才计（不设 = 不限，与 v2.50 相同）。"""
+        cls = self.asset_class(pair)
+        if not cls:
+            return self.fw_for(pair).get("max_net_exposure_r")
+        if (self._classes()[0].get(cls) or {}).get("params", {}).get("max_net_exposure_r") is None:
+            return None
+        return self.fw_for(pair).get("max_net_exposure_r")
+
     def _net_exposure_reason(self, pair: str, short: bool, new_risk: float, equity: float, open_trades,
                              now: datetime | None) -> str | None:
-        """加密货币同方向净敞口：Σ 方向 × β × 风险 ÷ 单笔风险金额。新单让净敞口的绝对值超过上限、且比原来更大时拒绝；
-        对冲方向（让净敞口变小）不受限。美股永续不计入（对 BTC 的 β 没有意义，另有持仓数上限）。"""
+        """同类别同方向净敞口：Σ 方向 × β × 风险 ÷ 单笔风险金额。新单让净敞口的绝对值超过上限、且比原来更大时拒绝；
+        对冲方向（让净敞口变小）不受限。加密货币按对 BTC 的 β；v2.51 起资产类别（美股永续）在类别 params 里设了
+        max_net_exposure_r 时按对 class_reference（例如 QQQ）的 β 单独计算，只算同一类别的持仓。"""
         fw = self.fw_for(pair)
-        cap = fw.get("max_net_exposure_r")
-        if cap is None or self.position_class(pair) != "crypto" or not equity:
+        cap = self._net_exposure_cap(pair)
+        if cap is None or not equity:
             return None
         unit = equity * float(fw["risk_per_trade"]) * self.risk_scale(now)[0]
         if unit <= 0:
             return None
-        rows = self._risk_by_trade([t for t in open_trades if t.pair != pair and self.position_class(t.pair) == "crypto"])
+        cls = self.position_class(pair)
+        ref = self._exposure_ref(pair)
+        rows = self._risk_by_trade([t for t in open_trades if t.pair != pair and self.position_class(t.pair) == cls])
         if rows is None:
             return "已有持仓缺少止损信息，算不出净敞口"
-        net = sum((-1 if getattr(t, "is_short", False) else 1) * self._beta(t.pair, now) * r / unit for t, r in rows)
-        after = net + (-1 if short else 1) * self._beta(pair, now) * new_risk / unit
+        net = sum((-1 if getattr(t, "is_short", False) else 1) * self._beta(t.pair, now, ref) * r / unit for t, r in rows)
+        after = net + (-1 if short else 1) * self._beta(pair, now, ref) * new_risk / unit
         if abs(after) > float(cap) + 1e-9 and abs(after) > abs(net) + 1e-12:
-            return f"同方向净敞口 {after:+.2f} 笔单笔风险（按 β 折算）超过上限 {float(cap):g}"
+            label = "" if cls == "crypto" else f"（{cls}，β 对 {ref or '无参考，按 1'}）"
+            return f"同方向净敞口{label} {after:+.2f} 笔单笔风险（按 β 折算）超过上限 {float(cap):g}"
         return None
 
     def _plan_stop(self, entry_tag, rate: float, is_short: bool = False, pair: str | None = None) -> float | None:
@@ -1669,17 +1729,29 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
             logger.exception("新闻事件触发出错")
 
     def _update_kill_switch(self, now: datetime) -> None:
-        """总开关（v2.21，可选）：按当日起始权益计算回撤，超过阈值写入 killed（文件持久化，重启后仍生效）。"""
+        """总开关（v2.21，可选）：按当日起始权益计算回撤，超过阈值写入 killed（文件持久化，重启后仍生效）。
+        v2.51：每 check_interval_s 秒才算一次（取行情是一次批量请求，Binance 上是全市场 24 小时行情，权重高）；
+        状态文件只在换日、触发、或距上次写入超过 write_interval_s 秒时写。代价：回撤最多晚 check_interval_s 秒被发现。"""
         cfg = getattr(self, "config", None) or {}
         ks = O.kill_settings(cfg)
         if not ks["enabled"]:
             return
+        last = getattr(self, "_kill_checked_at", None)
+        if last is not None and 0 <= (now - last).total_seconds() < ks["check_interval_s"]:
+            return
+        self._kill_checked_at = now
         path = O.kill_state_path(cfg, ks)
-        st, fired = O.update_kill_state(O.load_kill_state(path), self._equity_with_upnl(), now, ks["daily_dd_pct"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
-        os.replace(tmp, path)
+        old = O.load_kill_state(path)
+        st, fired = O.update_kill_state(old, self._equity_with_upnl(), now, ks["daily_dd_pct"])
+        wrote = getattr(self, "_kill_written_at", None)
+        due = (fired or st.get("day") != old.get("day") or st.get("killed") != old.get("killed") or wrote is None
+               or not 0 <= (now - wrote).total_seconds() < ks["write_interval_s"])
+        if due:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
+            os.replace(tmp, path)
+            self._kill_written_at = now
         if fired:
             logger.critical("总开关触发：%s。全部持仓将以 fw_kill 市价离场，停止开仓；解除需要删除 %s 或把 killed 改成 false",
                             st.get("reason"), path)

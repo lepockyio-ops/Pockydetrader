@@ -140,12 +140,17 @@ def daily_features(d: DataFrame, st: dict, contract_size: float = 1.0, quote_vol
     return out
 
 
-def cross_section(feats: dict[str, DataFrame], st: dict) -> dict[str, DataFrame]:
-    """同类别全部交易对的日线特征 → 每个交易对每天的选股结果（列名以 sel_ 开头）。排名逐日计算，不跨日期。"""
+def cross_section(feats: dict[str, DataFrame], st: dict, eligible: dict | None = None) -> dict[str, DataFrame]:
+    """同类别全部交易对的日线特征 → 每个交易对每天的选股结果（列名以 sel_ 开头）。排名逐日计算，不跨日期。
+    eligible（v2.51，幸存者偏差）：{交易对: 以日期为索引的布尔序列}；当天不满足当时条件的交易对不参与排名和计数，
+    它自己当天的结果也是缺失（row_masks 判为不允许）。特征仍按完整日线计算。"""
     if not feats:
         return {}
     wide = {k: pd.DataFrame({p: f.set_index("date")[k] for p, f in feats.items()})
             for k in ("med_qv", "bucket", "above_fast", "ret1", "volx", "rs")}
+    if eligible:
+        mask = RG._eligible_wide(eligible, wide["bucket"])
+        wide = {k: v.where(mask) for k, v in wide.items()}
     n = wide["bucket"].notna().sum(axis=1)                               # 当天能分类的交易对数
     liq_pct = wide["med_qv"].rank(axis=1, ascending=False, pct=True)      # 1/n = 成交额最高
     up_pct = wide["ret1"].rank(axis=1, ascending=False, pct=True)         # 当日涨幅排名
@@ -165,8 +170,8 @@ def cross_section(feats: dict[str, DataFrame], st: dict) -> dict[str, DataFrame]
         g = f.set_index("date")
         res[pair] = pd.DataFrame({
             "date": g.index,
-            "sel_bucket": g["bucket"].to_numpy(),
-            "sel_med_qv": g["med_qv"].to_numpy(),
+            "sel_bucket": wide["bucket"][pair].reindex(g.index).to_numpy(),
+            "sel_med_qv": wide["med_qv"][pair].reindex(g.index).to_numpy(),
             "sel_liq_pct": liq_pct[pair].reindex(g.index).to_numpy(),
             "sel_rs_pct": rs_pct[pair].reindex(g.index).to_numpy(),
             "sel_pot_long": pot_long[pair].reindex(g.index).to_numpy(),
@@ -290,8 +295,10 @@ class SelectionMixin:
         cache = SelectionMixin._sel_cache
         if cache.get("key") != key:
             feats = {p: daily_features(d, st, *self._sel_volume_mode(p)) for p, d in daily.items()}
+            pit = getattr(self, "_pit_daily", None)                  # v2.51：回测按当时的条件决定成员池
+            elig = {p: e for p, e in ((p, pit(p, d)) for p, d in daily.items()) if e is not None} if pit else {}
             cache.clear()
-            cache.update(key=key, table=cross_section(feats, st))
+            cache.update(key=key, table=cross_section(feats, st, elig or None))
         return cache["table"].get(pair)
 
     def _apply_selection(self, df: DataFrame, pair: str | None) -> DataFrame:

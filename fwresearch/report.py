@@ -155,6 +155,8 @@ def verdict_md(res: dict[str, Any]) -> str:
         lines += [f"- 实验：{res['experiment']}"]
     if res.get("data_gaps"):
         lines += ["", "研究数据缺口（存在时最多判“证据不足”）：", ""] + [f"- {g}" for g in res["data_gaps"]]
+    if res.get("notes"):                                             # v2.51：研究提示（不改变判定，但读结论时要考虑）
+        lines += ["", "研究提示（不影响判定，读结论时要考虑）：", ""] + [f"- {g}" for g in res["notes"]]
     lines += ["", "运行记录：", ""] + [f"- {k}：{v}" for k, v in res.get("runs", {}).items()]
     lines += ["", stats_md(res["base"], "基准组合回测的检验").replace("# ", "## ", 1), "", f"_{res.get('note', '')}_"]
     return "\n".join(lines) + "\n"

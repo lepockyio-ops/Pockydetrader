@@ -353,11 +353,13 @@ def daily_asset(daily: pd.DataFrame, st: dict) -> pd.DataFrame:
     return d
 
 
-def daily_breadth(dailies: dict, st: dict) -> pd.DataFrame:
+def daily_breadth(dailies: dict, st: dict, eligible: dict | None = None) -> pd.DataFrame:
     """v2.49（A7）：同类别全部交易对的日线 → 每天收盘后的市场广度。
     领先（收盘 > EMA fast > EMA slow，同 regime_asset）占比 ≥ long_min 且落后占比 < short_min = broad_up（1）；
     落后占比 ≥ short_min 且领先占比 < long_min = broad_down（-1）；其余 mixed（0）；当天能分类的交易对少于 min_universe = NaN。
-    返回列 date / lead / lag / n / regime（regime 列方便直接用 align 对齐）。只用当天及以前的收盘。"""
+    返回列 date / lead / lag / n / regime（regime 列方便直接用 align 对齐）。只用当天及以前的收盘。
+    eligible（v2.51，幸存者偏差）：{交易对: 以日期为索引的布尔序列}，当天为 False 的交易对不计入（回测按当时的成交额和上市天数）；
+    均线仍按完整日线计算，只在计数时排除。"""
     a, b = st["asset"], st["breadth"]
     cols = {}
     for p, d in dailies.items():
@@ -368,6 +370,8 @@ def daily_breadth(dailies: dict, st: dict) -> pd.DataFrame:
     if not cols:
         return pd.DataFrame(columns=["date", "lead", "lag", "n", "regime"])
     wide = pd.DataFrame(cols).sort_index()
+    if eligible:
+        wide = wide.where(_eligible_wide(eligible, wide))
     n = wide.notna().sum(axis=1)
     ok = n >= int(b["min_universe"])
     lead = ((wide == 1).sum(axis=1) / n.where(n > 0)).where(ok)
@@ -377,6 +381,26 @@ def daily_breadth(dailies: dict, st: dict) -> pd.DataFrame:
     reg = pd.Series(np.where(up, 1.0, np.where(dn, -1.0, 0.0)), index=wide.index).where(ok)
     return pd.DataFrame({"date": wide.index, "lead": lead.to_numpy(), "lag": lag.to_numpy(), "n": n.to_numpy(),
                          "regime": reg.to_numpy()}).reset_index(drop=True)
+
+
+def _eligible_wide(eligible: dict, wide: pd.DataFrame) -> pd.DataFrame:
+    """{交易对: 日期索引的布尔序列} → 与 wide 同形状的布尔表；没给的交易对全部为 True，缺的日期为 False。"""
+    idx = pd.DatetimeIndex(wide.index)
+    out = {}
+    for p in wide.columns:
+        e = eligible.get(p)
+        if e is None:
+            out[p] = np.ones(len(idx), dtype=bool)
+            continue
+        ei = pd.Series(np.asarray(e, dtype=bool), index=_naive_utc(pd.DatetimeIndex(e.index)))
+        ei = ei[~ei.index.duplicated(keep="last")]
+        out[p] = ei.reindex(_naive_utc(idx)).fillna(False).to_numpy(dtype=bool)
+    return pd.DataFrame(out, index=wide.index)
+
+
+def _naive_utc(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    idx = pd.DatetimeIndex(idx)
+    return (idx.tz_convert("UTC").tz_localize(None) if idx.tz is not None else idx).as_unit("ns")
 
 
 def breadth_name(v) -> str | None:
