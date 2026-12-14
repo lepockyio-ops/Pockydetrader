@@ -232,6 +232,7 @@ def load_portfolio_results(root: str, current_fp: str | None) -> tuple[dict, dic
         m = json.loads(latest.read_text("utf-8"))
         st = {"status": m.get("status"), "run_id": m.get("run_id"), "fingerprint": m.get("fingerprint"), "trades": None,
               "data_gaps": list(m.get("data_gaps") or []), "started_at": m.get("started_at"),
+              "notes": [*(m.get("pairs_notes") or []), *(m.get("equity_notes") or []), *(m.get("news_notes") or [])],   # v2.51
               "timerange": m.get("timerange"), "experiment_id": m.get("experiment_id")}
         if m.get("status") == "ok":
             csv = vdir / m.get("csv", "")
@@ -426,6 +427,7 @@ def cmd_verdict(a) -> int:
                      "trial_sharpe_std": std, "trial_sharpe_std_source": std_src,
                      "candidate_trials": {k: v for k, v in mt.items() if k != "pbo"}}
     res["stress_waivers"] = manifest.get("stress_waivers") or {}
+    res["notes"] = list(base.get("notes") or [])                    # v2.51：研究提示（幸存者偏差等），写进报告，不影响判定
     res["experiment"] = {k: manifest.get(k) for k in ("experiment_id", "strategy", "timerange", "pairs")}
     if base.get("data_gaps"):                                        # 研究数据有缺口（事件日历、资金费、日线）：不能判通过
         res["data_gaps"] = base["data_gaps"]

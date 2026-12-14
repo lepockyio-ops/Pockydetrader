@@ -180,6 +180,7 @@ def test_breakeven_after_first_trim():
 
 def test_trail_below_ema9_only_after_1r():
     s = strat()
+    s.dp.runmode = SimpleNamespace(value="dry_run")          # v2.51：实盘口径；回测去掉前视的口径见 test_v251_audit7
     t, now = trade(max_rate=101.5)                                                # 没到 +1R（R = 2）
     assert s.strategy_exit(UP, t, now, 99.5, ROW) is None
     t, now = trade(max_rate=103)
@@ -189,6 +190,7 @@ def test_trail_below_ema9_only_after_1r():
 
 def test_short_time_exit_and_trail():
     s = strat()
+    s.dp.runmode = SimpleNamespace(value="dry_run")          # v2.51：实盘口径
     t, now = trade(short=True, min_rate=99, days=3.1)
     assert s.strategy_exit(DN, t, now, 99.0, ROW) == "ml05_short_time"
     t, now = trade(short=True, min_rate=97, days=1)

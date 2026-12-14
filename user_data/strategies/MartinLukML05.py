@@ -30,7 +30,7 @@ import pandas as pd
 from pandas import DataFrame
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from framework_base import FrameworkStrategy  # noqa: E402
+from framework_base import RESEARCH_RUNMODES, FrameworkStrategy  # noqa: E402
 from fw_selection import align_daily, selection_settings  # noqa: E402
 
 # 全部是示例值，未经数据验证（括号里是 ML05 对应的原话依据）
@@ -239,6 +239,28 @@ class MartinLukML05(FrameworkStrategy):
         init = float(trade.get_custom_data("init_amount") or trade.amount)
         return init > 0 and 1.0 - float(trade.amount) / init >= first * 0.98
 
+    def _ml05_best(self, trade, current_time, current_rate, short: bool) -> float:
+        """开仓以来的最优价，用来判断“曾到 +1R”（v2.51，去掉回测前视）。
+        回测里 freqtrade 先用当前 K 线的最高 / 最低价更新 max_rate / min_rate，再按这根 K 线的开盘价调用 custom_exit：
+        直接用 max_rate 等于在开盘时就知道了这根 K 线后来的高点。所以回测只用截至上一根 K 线的最优价（存在交易的
+        custom data 里，按 K 线开盘时间更新）加上当前价；实盘 max_rate 只含已经发生的成交价，照旧使用。"""
+        ext = getattr(trade, "min_rate", None) if short else getattr(trade, "max_rate", None)
+        pick = min if short else max
+        if self._runmode() not in RESEARCH_RUNMODES:
+            return current_rate if ext is None else pick(ext, current_rate)
+        key = str(current_time)
+        prev_key = trade.get_custom_data("ml05_best_at")
+        prev = trade.get_custom_data("ml05_best_prev")      # 截至上一根 K 线（不含当前）的最优价
+        cur = trade.get_custom_data("ml05_best_cur")        # 截至当前 K 线（含它的高 / 低点）的最优价
+        if prev_key != key:                                 # 进入新的一根 K 线：上一根的结果变成“已知”
+            prev = cur if cur is not None else prev
+            trade.set_custom_data("ml05_best_prev", prev)
+            trade.set_custom_data("ml05_best_at", key)
+        if ext is not None:
+            trade.set_custom_data("ml05_best_cur", float(ext))
+        known = [float(x) for x in (prev, current_rate) if x is not None]
+        return pick(known)
+
     def strategy_exit(self, pair, trade, current_time, current_rate, last_row):
         st = self.ml05_settings()
         short = bool(trade.is_short)
@@ -252,8 +274,7 @@ class MartinLukML05(FrameworkStrategy):
         if stop is None or last_row is None or not math.isfinite(float(stop)):
             return None
         r = abs(trade.open_rate - float(stop))
-        best = getattr(trade, "min_rate", None) if short else getattr(trade, "max_rate", None)
-        best = current_rate if best is None else (min(best, current_rate) if short else max(best, current_rate))
+        best = self._ml05_best(trade, current_time, current_rate, short)
         if r <= 0 or ((trade.open_rate - best) if short else (best - trade.open_rate)) < st["trail_after_r"] * r:
             return None
         ema, adr = last_row.get("d_ema9_1d"), last_row.get("d_adr_1d")

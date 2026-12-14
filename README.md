@@ -187,7 +187,7 @@ pip install -e ".[trade,test]"                     # freqtrade 2026.11 与统一
 pytest -q                                          # 约 630 个测试；没有本地行情数据时少数回测测试会跳过
 
 export S03_FT_CONFIG=user_data/config-test-okx.json   # OKX 公开数据，不需要账号
-s03ft pairs freeze --config-file $S03_FT_CONFIG    # 全市场 + 流动性过滤 → 此刻的固定列表（回测与下载数据用）
+s03ft pairs freeze --config-file $S03_FT_CONFIG    # 全市场固定列表（回测与下载数据用；v2.51 起放宽成交额和上市天数，回测按当时的条件过滤）
 export PAIRS=user_data/pairs/config-test-okx.static.json
 freqtrade download-data -c $S03_FT_CONFIG -c $PAIRS --timeframes 1d 1h 1m --timerange 20250101- --trading-mode futures
 s03ft doctor --research                            # 自检
@@ -219,9 +219,11 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | 只做固定几个交易对 | `pairlists` 改为 `[{"method": "StaticPairList"}]`，在 `exchange.pair_whitelist` 写交易对 |
 | 回测、下载数据、研究 | 动态列表不能直接回测：先 `s03ft pairs freeze --config-file <配置>`，生成此刻的固定列表 `user_data/pairs/<配置名>.static.json`。研究矩阵自动附加它；手动回测和下载数据时加 `-c <这个文件>` |
 
-**幸存者偏差**：固定列表是**现在**满足流动性条件的交易对。为减少偏差，回测时框架还会按**每个时点**的条件屏蔽信号：
+**幸存者偏差**：v2.51 起冻结时默认**放宽**两个能按历史重现的条件（成交额下限设为 0、不按上市天数过滤），现在不活跃、过去可能活跃的币也收进列表；`--current` 保留旧行为（按此刻的条件冻结）。回测时框架再按**每个时点**的条件过滤：
 - 过去 24 小时成交额不到下限、或上市不满 30 天的币，那段时间不开仓；成交额的算法与 freqtrade 的 VolumePairList 相同；
-- 上市日按本地日线的第一根推断；日线从数据起点就有的币，按“已上市足够久”处理。
+- 选币排名（`fw_selection`）和市场广度（`regime_breadth`）的成员池也按当天的条件，不满足的币当天不参与排名和计数（v2.51；以前成员池是整份冻结列表）；
+- 上市日按本地日线的第一根推断；日线从数据起点就有的币，按“已上市足够久”处理；
+- 上线判定报告（`research verdict`）新增“研究提示”一节，列出冻结时间、过滤条件和下面这些仍然存在的偏差（不改变判定）。
 
 仍然消除不了的偏差：
 - 已下架的币不在列表里，交易所接口也下载不到它们的历史（对做多偏乐观、对做空偏悲观）；
@@ -243,7 +245,7 @@ freqtrade backtesting -c $S03_FT_CONFIG -c $PAIRS --strategy MartinLukPullback -
 | 总在险风险 `max_open_risk` | 同上 | 框架无默认；MartinLukPullback 2.03% | 全部持仓与挂单按止损合计最多亏多少 | ≥ 单笔风险；回测持仓峰值 × 单笔风险 |
 | 弹性风险 `fw_risk_scaling` | 配置，或策略 `risk_scaling` | 框架关闭；MartinLukPullback 开启，最大回撤 15% | 回撤越深风险越小，收复后恢复 | `max_dd_pct` 由你定；`tiers` 可覆盖；`enabled: false` 关闭 |
 | 最大同时持仓数 `max_positions` | 配置 `fw_limits`，或策略 `framework_params` | 加密货币 5、美股永续 5 | 每个资产类别最多同时持有几笔（含挂着的入场单）；交易对没有归入资产类别时算加密货币 | 例：`{"crypto": 8, "us_equity": 3}`；只写一类时另一类沿用默认；某一类写 `null` 表示不限 |
-| 同方向净敞口 `max_net_exposure_r` | 配置 `fw_limits`，或策略 `framework_params` | 3.0 | 加密货币持仓按对 BTC 的 β（30 日日收益）折算，同方向合计风险最多相当于几笔单笔风险；新单只有在让净敞口超过上限并且变大时才被拒绝，对冲方向不受限；美股永续不计入 | 越小越分散、开仓越少；`null` 关闭 |
+| 同方向净敞口 `max_net_exposure_r` | 配置 `fw_limits`，或策略 `framework_params` | 3.0 | 加密货币持仓按对 BTC 的 β（30 日日收益）折算，同方向合计风险最多相当于几笔单笔风险；新单只有在让净敞口超过上限并且变大时才被拒绝，对冲方向不受限。美股永续默认不计入；v2.51 起在 `fw_asset_classes.us_equity.params` 里单独写 `max_net_exposure_r`（不能大于框架值）时，按对 `fw_regime.class_reference`（例如 QQQ 永续）的 β 单独计算美股持仓，没有参考合约时 β 按 1 | 越小越分散、开仓越少；`null` 关闭；美股的上限由你决定 |
 | 最长持仓 `max_hold_days` | 配置 `fw_limits` | 关闭 | 超过天数强制离场 | 不短于回测里的最长持仓 |
 | 单笔最大杠杆 `max_position_leverage` | 策略 `framework_params` | 30（MartinLukPullback 50） | 逐仓保证金杠杆上限；只影响保证金和强平价 | 越低强平越远、占用保证金越多 |
 | 强平距离倍数 `liq_to_stop_multiple` | 策略 `framework_params` | 3.0 | 强平价离入场价至少是止损距离的几倍 | 越大越安全、杠杆越低 |
@@ -498,7 +500,7 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
 | 未完成的部分成交 | 有部分成交、还没撤完的入场单时拒绝一切新开仓 |
 | 回撤保护 | 框架止损计数（含交易所止损和框架离场）达到上限时暂停 |
 | 持仓数上限与名额 | 同一资产类别（加密货币 / 美股永续）已有持仓和挂单达到上限时拒绝。同一根 K 线上同类信号多于剩余名额时，名额按（策略优先级 `fw_priority`，当时 24 小时成交额，交易对名）从高到低分配，排在后面的拒绝。回测与实盘同一规则，与交易对的处理顺序无关；排在前面的信号如果被其他检查拒绝，这根 K 线的名额就空着 |
-| 同方向净敞口 | 加密货币：Σ 方向 × β × 风险 ÷ 单笔风险金额 超过 `max_net_exposure_r` 且比原来更大时拒绝 |
+| 同方向净敞口 | 加密货币：Σ 方向 × β（对 BTC）× 风险 ÷ 单笔风险金额 超过 `max_net_exposure_r` 且比原来更大时拒绝；美股永续在类别里单独设了上限时同样计算，β 对 `class_reference`（v2.51） |
 | 总在险风险 | 已有持仓与挂单的止损风险 + 新单 ≤ 权益 × 总在险风险 × 弹性系数 |
 
 **定仓与杠杆**：
@@ -520,13 +522,14 @@ v2.37 删除了官方事件日历（美联储、BLS、BEA），宏观事件只�
 **总开关（可选，默认关闭）**：
 
 ```json
-"fw_kill_switch": {"enabled": true, "daily_dd_pct": 3.0, "state_file": "fw_kill.json"}
+"fw_kill_switch": {"enabled": true, "daily_dd_pct": 3.0, "state_file": "fw_kill.json", "check_interval_s": 15, "write_interval_s": 60}
 ```
 
 - 当日（UTC）权益回撤达到阈值时，全部持仓以 `fw_kill` 市价离场，撤掉所有入场挂单，拒绝新开仓。
-- 浮亏按实时价计算（标记价 → 最新成交价，都取不到时才用最后一根收盘价并告警），约 5 秒检查一次。
+- 浮亏按实时价计算（标记价 → 最新成交价，都取不到时才用最后一根收盘价并告警），每 `check_interval_s` 秒检查一次（默认 15，示例值；v2.51 以前是每轮约 5 秒）。取行情是一次批量请求，在 Binance 上是全市场 24 小时行情（权重高），所以不再每轮都取；代价是回撤最多晚 15 秒被发现。
+- 状态文件只在换日、触发、或距上次写入超过 `write_interval_s` 秒（默认 60）时写。
 - 状态写在 `user_data/fw_kill.json`，重启后仍生效；只能由你删除这个文件来解除。
-- 上面的 3.0 是写法示例。
+- 上面的 3.0、15、60 是写法示例。
 
 **回撤保护**：
 - 7 天内 6 次止损类离场暂停 1 天；
@@ -640,6 +643,7 @@ Bybit、Bitget、Gate 的模拟盘配置在 v2.41 删除（用户决定 2026-12-
 `s03-ft-monitor` 是独立进程。v2.50 起（全量审核 A10，用户决定 2026-12-13）：
 
 - **行情跟着交易所走**：`venue = "auto"`（默认）时按 freqtrade 当前的交易所取行情，支持 Binance USDⓈ-M 和 OKX 永续；参考价（`ref_deviation`）取另一家。其他交易所照旧按 Binance 取，并在日志里报错。仓库默认配置仍是 Binance。
+- **连接换代**（v2.51）：重连时换代和登记连接在同一把锁里，旧一代的连接不会漏关，旧连接关闭前收到的消息丢弃。
 - **自动盯持仓**：`follow_positions = true`（默认）时，配置里的 `pairs` 加上 freqtrade 当前所有持仓的交易对一起监控，持仓变了自动预热、重新订阅。v2.50 以前只盯 `pairs` 里写死的 5 个币，其他持仓的“接近止损”、急涨急跌等价格类告警不会触发（`stop_missing` 等看 freqtrade 状态的告警不受影响）。
 
 告警规则：

@@ -51,6 +51,7 @@ STRICTER = {
     "liq_to_stop_multiple": "ge",
     "round_trip_cost": "ge",
     "funding_est": "ge",
+    "max_net_exposure_r": "le",        # v2.51：类别单独设了才对这一类计同方向净敞口（美股按 class_reference 的 β）
 }
 
 CLASS_DEFAULTS = {

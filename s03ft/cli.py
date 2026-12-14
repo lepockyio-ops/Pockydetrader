@@ -464,7 +464,7 @@ def cmd_pairs(a) -> int:
     cfg = Path(a.config_file)
     extra = list(a.config or []) + ([os.environ["S03_FT_EXTRA_CONFIG"]] if os.environ.get("S03_FT_EXTRA_CONFIG") else [])
     if a.sub == "freeze":
-        pl = P.freeze(HOME, cfg, extra)
+        pl = P.freeze(HOME, cfg, extra, current=bool(getattr(a, "current", False)))
         lst, static = P.files(HOME, cfg)
         return emit({"ok": bool(pl), "pairs": pl, "file": str(lst), "overlay": str(static)}, a.json,
                     f"{cfg.name}：此刻 {len(pl)} 个交易对 → {lst}\n回测 / 下载数据时附加：-c {static}")
@@ -539,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("sub", choices=["freeze", "show"])
     p.add_argument("--config-file", default=os.environ.get("S03_FT_CONFIG", "user_data/config.json"))
     p.add_argument("-c", "--config", action="append", help="附加配置，可重复")
+    p.add_argument("--current", action="store_true", help="按此刻的成交额和上市天数冻结（v2.51 前的行为；默认放宽后由回测按当时的条件过滤）")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_pairs)
     return ap

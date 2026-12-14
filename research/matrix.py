@@ -142,7 +142,11 @@ def pairs_bias_notes() -> list[str]:
     notes = [f"交易对列表冻结于 {d.get('fw_pairs_frozen_at', '未知')}，共 {len((d.get('exchange') or {}).get('pair_whitelist') or [])} 个；"
              "已下架的币不在样本里（对做多偏乐观、对做空偏悲观）"]
     if d.get("fw_pit_filters"):
-        notes.append(f"回测按当时的条件屏蔽信号：{d['fw_pit_filters']}；价差、价格精度过滤没有历史数据，无法按当时重现")
+        notes.append(f"回测按当时的条件屏蔽信号，选币排名和市场广度的成员池也按当时的条件（v2.51）：{d['fw_pit_filters']}；"
+                     "价差、价格精度过滤没有历史数据，无法按当时重现")
+    if not d.get("fw_pairs_relaxed"):
+        notes.append("固定列表按冻结时刻的成交额和上市天数选出（现在不活跃、过去活跃的币不在样本里）："
+                     "用 s03ft pairs freeze（不加 --current）重新冻结可以放宽")
     return notes
 
 
@@ -694,7 +698,7 @@ def _portfolio_body(res: dict, variant: str, timerange: str, fp: dict | None, re
                    csv=f"{rdir.name}/trades.csv", csv_sha256=hashlib.sha256(csv.read_bytes()).hexdigest(),
                    data_gaps=data_gaps(timerange, req.get("timeframe")))
         res["data_gaps"] += pairs_bias_gaps()                        # v2.29（审查高 1）
-        res["pairs_notes"] = pairs_bias_notes()
+        res["pairs_notes"] = pairs_bias_notes()                      # v2.51：判定报告里显示（研究提示，不影响判定）
         res["equity_notes"] = equity_events_notes(timerange=timerange)   # v2.30 / v2.31
         if req.get("uses_news"):
             res["data_gaps"] += news_history_gaps(timerange)

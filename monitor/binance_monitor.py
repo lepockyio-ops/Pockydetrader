@@ -198,6 +198,7 @@ class BinanceMonitor:
         self.ws = None
         self._sockets: list = []
         self._ws_gen = 0
+        self._ws_lock = threading.Lock()                             # v2.51：代数检查、登记连接、重连换代互斥
         self._seeded: set = set()
 
     # ------------------------------------------------------------------ 行情来源与交易对（v2.50，A10）
@@ -447,10 +448,13 @@ class BinanceMonitor:
                                 return
                     threading.Thread(target=pinger, daemon=True).start()
 
-            ws = websocket.WebSocketApp(url, on_open=on_open, on_message=lambda w, m: self.on_message(m),
+            ws = websocket.WebSocketApp(url, on_open=on_open, on_message=lambda w, m, g=gen: self._on_ws_message(g, m),
                                         on_error=lambda w, e: self.journal.write("ws_error", venue=self.venue, error=repr(e)))
-            self._sockets.append(ws)
-            self.ws = ws
+            with self._ws_lock:                                      # v2.51：换代之后不再登记旧一代的连接
+                if gen != self._ws_gen:
+                    return
+                self._sockets.append(ws)
+                self.ws = ws
             self.journal.write("ws_connect", venue=self.venue, stream=idx)
             t0 = time.time()
             ws.run_forever(ping_interval=60, ping_timeout=20)        # Binance 每 24 小时会主动断开
@@ -463,10 +467,17 @@ class BinanceMonitor:
         for i in range(len(self.feed.ws_specs(self.pairs))):
             threading.Thread(target=self._ws_thread, args=(gen, i), name=f"{self.venue}-ws-{i}", daemon=True).start()
 
+    def _on_ws_message(self, gen: int, raw) -> None:
+        """v2.51：旧一代连接在关闭前收到的消息丢掉（可能是已经不跟踪的交易对或旧交易所）。"""
+        if gen == self._ws_gen:
+            self.on_message(raw)
+
     def reconnect(self) -> None:
-        """关闭现有连接，按当前交易所和交易对重新连接（新一代线程；旧线程看到代数变了就退出）。"""
-        self._ws_gen += 1
-        old, self._sockets = self._sockets, []
+        """关闭现有连接，按当前交易所和交易对重新连接（新一代线程；旧线程看到代数变了就退出）。
+        v2.51：换代和登记连接在同一把锁里，旧线程不会在换代之后把连接放进新列表（那样的连接重连时关不掉）。"""
+        with self._ws_lock:
+            self._ws_gen += 1
+            old, self._sockets = self._sockets, []
         for ws in old:
             try:
                 ws.close()

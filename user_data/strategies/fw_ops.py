@@ -106,7 +106,8 @@ def append_jsonl(path: str, rec: dict) -> None:
 
 
 # ------------------------------------------------------------------ 总开关
-KILL_DEFAULTS = {"enabled": False, "daily_dd_pct": 3.0, "state_file": "fw_kill.json"}
+KILL_DEFAULTS = {"enabled": False, "daily_dd_pct": 3.0, "state_file": "fw_kill.json",
+                 "check_interval_s": 15, "write_interval_s": 60}   # v2.51：检查与写状态文件的间隔（秒，示例值）
 
 
 def kill_settings(config: dict) -> dict:
@@ -119,6 +120,14 @@ def kill_settings(config: dict) -> dict:
     c = {**KILL_DEFAULTS, **raw}
     if c["enabled"] and not (0 < float(c["daily_dd_pct"]) < 100):
         raise ValueError("fw_kill_switch.daily_dd_pct 必须在 0 到 100 之间")
+    for k, hi in (("check_interval_s", 300), ("write_interval_s", 3600)):
+        try:
+            v = float(c[k])
+        except (TypeError, ValueError):
+            raise ValueError(f"fw_kill_switch.{k} 必须是数字（秒）") from None
+        if not 0 <= v <= hi:
+            raise ValueError(f"fw_kill_switch.{k} 必须在 0 到 {hi} 秒之间")
+        c[k] = v
     return c
 
 
