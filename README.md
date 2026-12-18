@@ -1,4 +1,6 @@
-# Pockydetrader
+# Pockydetrader · Fool（v2.53，已封存）
+
+> **本仓库已封存（2026-12-18，用户决定）**：版本 Fool = v2.53，标签 `fool`。后续开发（第二阶段，版本 Learner）在新仓库 https://github.com/lepockyio-ops/Learner 进行；这里不再更新。
 
 基于 [freqtrade](https://www.freqtrade.io/) 2026.11 的永续合约自动交易框架，覆盖加密货币与交易所的美股永续。仓库地址：https://github.com/lepockyio-ops/Pockydetrader
 
