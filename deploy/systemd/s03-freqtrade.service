@@ -26,7 +26,9 @@ Environment=S03_NEWS_EVENTS_FILE=/var/lib/s03-news/news_events.json
 # 交易所 API Key 与 freqtrade API 账号用 FREQTRADE__ 环境变量注入：root 所有、0600，OpenClaw 用户读不到
 EnvironmentFile=/etc/s03/ft-trader.env
 ExecStartPre=/opt/s03/venv/bin/freqtrade create-userdir --userdir /var/lib/s03-ft/user_data
-ExecStart=/opt/s03/venv/bin/freqtrade trade --userdir /var/lib/s03-ft/user_data -c /etc/s03/ft-config.json -c /etc/s03/ft-api.json --strategy-path /opt/s03/ft-s03/user_data/strategies --db-url sqlite:////var/lib/s03-ft/tradesv3.sqlite
+# v2.53：agent 方案切换的叠加配置（白名单代理按 /etc/s03/agent-presets.json 写入；没有就建一个空的 = 不叠加）
+ExecStartPre=/bin/sh -c 'test -s /var/lib/s03-ft/agent-overlay.json || echo "{}" > /var/lib/s03-ft/agent-overlay.json'
+ExecStart=/opt/s03/venv/bin/freqtrade trade --userdir /var/lib/s03-ft/user_data -c /etc/s03/ft-config.json -c /etc/s03/ft-api.json -c /var/lib/s03-ft/agent-overlay.json --strategy-path /opt/s03/ft-s03/user_data/strategies --db-url sqlite:////var/lib/s03-ft/tradesv3.sqlite
 Restart=always
 RestartSec=10
 ReadWritePaths=/var/lib/s03-ft

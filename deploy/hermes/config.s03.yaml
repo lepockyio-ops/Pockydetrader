@@ -28,7 +28,7 @@ approvals:
     - "*dry_run*"
     - "*--by human*"
     - "*--approver*"
-    - "*gate resume*"
+    # v2.53：去掉了 "*gate resume*"：s03-trader 可以按规则恢复关键告警自动暂停（代理会再检查一遍，总开关和你手动的暂停不能恢复）
     # 可选（这个 agent 只用来跑 S03 时建议打开；会限制你平时让它做的事）：
     # - "sudo *"
     # - "su *"

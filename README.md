@@ -225,6 +225,7 @@ flowchart TB
 | 新闻驱动的实盘下单 | 关闭（实盘只写影子账本；模拟盘可下单） | 用户设定 |
 | 总开关（当日回撤平仓） | 关闭；开启后按实时标记价计算浮亏，触发时撤掉入场挂单 | 用户设定 |
 | 回撤保护 | 7 天内 6 次止损暂停 1 天；1 日回撤 2%、7 日回撤 4% 暂停；平仓后冷却 60 分钟 | 示例值 |
+| agent 代你交易（v2.53） | 关闭：方案清单 `/etc/s03/agent-presets.json` 的 `enabled` 为 false；打开后 agent 只能在清单方案之间切换、只调低风险（见第 10 节） | 用户设定；间隔与系数是示例值 |
 
 ## 3. 准备环境与本地试跑
 
@@ -765,6 +766,40 @@ s03ft doctor
 新闻服务：`s03-news.timer`（Odaily），`s03-news-eqn`（EQN），都不需要密钥。
 
 子 agent 的分工见本文开头的“交给 agent 运营”和 [`deploy/hermes/README.md`](deploy/hermes/README.md)；OpenClaw 版见 [`OPENCLAW.md`](OPENCLAW.md) 与 [`deploy/README.md`](deploy/README.md)。
+
+### agent 代你交易：分阶段放开（v2.53 起第一阶段）
+
+用户决定 2026-12-18：最终目标是 agent 代你完成交易，按三个阶段逐步放开，每一阶段都由你决定后再进入下一阶段。
+
+| 阶段 | agent 能做什么 | 状态 |
+|---|---|---|
+| 第一阶段：在你写好的方案之间切换 | 从方案清单里选方案（方向、gate、槽位、策略路由、选币开关、换策略）；只调低风险；恢复关键告警自动暂停 | **v2.53 已实现，默认不启用** |
+| 第二阶段：全权运营 | 另外可以批准想法上线、改选币和配置；下单仍来自策略代码 | 未实现 |
+| 第三阶段：临场下单 | agent 读行情和新闻后自己决定开平仓，框架只做风控兜底 | 未实现 |
+
+**第一阶段怎么用**
+
+1. 编辑 `/etc/s03/agent-presets.json`（install.sh 从 `deploy/agent/agent-presets.example.json` 放置，只有 root 能改），写好方案，`enabled` 改为 `true`。
+   每个方案的 `overlay` 只能写 `strategy`、`fw_trade_direction`、`fw_regime`、`fw_router`、`fw_selection`；风险上限、总开关、`dry_run`、交易对都写不进去。
+   方案通过上线判定后，由你把 `verified` 改成 `true`；没通过的方案也能用，切换记录里标注“未经验证”。
+2. 重启代理和 freqtrade（`sudo systemctl restart s03-ft-gate s03-freqtrade`），启用唤醒：`sudo systemctl enable --now s03-wake-trader.timer s03-trader-check.timer`。
+3. 从你的 `~/.hermes/config.yaml` 的 `approvals.deny` 里删掉 `"*gate resume*"` 这一行（v2.53 的模板已去掉；不删的话 agent 恢复暂停的命令会被拦下）。
+
+**规则（用户确认 2026-12-18，数值是示例值，可在清单的 `limits` 里改）**
+
+| 规则 | 内容 |
+|---|---|
+| 方案来源 | 只能从清单里选；agent 读不到也改不了清单 |
+| 风险 | 只能调低：单笔与总在险风险 × `risk_scale`，范围 [0.25, 1]（`fw_agent.risk_scale`，框架启动时校验） |
+| 切换频率 | 两次切换至少隔 24 小时；行情状态切换提醒触发的切换也算 |
+| 换策略 | 换 `strategy` 或 `fw_router` 只在没有持仓和挂单时允许；gate、方向、槽位、风险系数随时可切（只影响新开仓） |
+| 恢复暂停 | 只恢复监控的关键告警自动暂停（`stop_missing`、`entry_partial_stuck`），原因消失 ≥ 30 分钟、所有持仓都有交易所止损单；总开关触发、你手动暂停、重启后的初始暂停、有“别动”标记时不恢复；同一次自动暂停只恢复一次 |
+| 别动标记 | `sudo touch /etc/s03/agent-hold`：agent 既不能切换也不能恢复；删掉这个文件解除 |
+
+**怎么实现**：白名单代理（`s03-ft-gate`，`monitor/agent_policy.py`）新增 `/policy`、`/preset`、`/resume` 三个接口，agent 用 `s03ft gate policy|preset|resume` 调用；
+代理校验后把方案写进叠加配置 `/var/lib/s03-ft/agent-overlay.json`（freqtrade 启动时最后一个 `-c`），让 freqtrade 重新加载配置，再恢复成切换前的运行 / 暂停状态（不会借切换解除暂停）；
+新配置起不来时退回上一份方案。每次切换、拒绝、回退、恢复都写进监控日志。Hermes 新增 `s03-trader` 角色（`deploy/hermes/roles/s03-trader.md`）：
+每日 00:20 UTC、行情状态切换提醒时判断是否切换（默认维持），每小时检查到待恢复的自动暂停时判断是否恢复。OpenClaw 版不提供这项功能。
 
 ## 11. 研究流程：从想法到上线
 

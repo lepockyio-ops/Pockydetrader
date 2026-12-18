@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.53：每日 00:20 UTC 唤醒 s03-trader（时间为示例值；默认不启用，方案清单 enabled 后再 systemctl enable --now）
+
+[Timer]
+OnCalendar=*-*-* 00:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

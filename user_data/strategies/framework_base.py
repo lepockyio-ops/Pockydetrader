@@ -550,6 +550,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         if lp and not self.is_template:
             raise ValueError("风险限制设置有问题：" + "；".join(lp))
         rs = self.scaling_settings()                       # v2.24：弹性风险；取值无效时报错
+        ag = cfg.get("fw_agent") or {}
+        if ag:                                              # v2.53：agent 按方案切换（叠加配置）；取值无效时报错
+            logger.warning("agent 方案：%s%s，风险 × %s（%s 切换）", ag.get("preset"), "" if ag.get("verified") else "（未经验证）",
+                           self._agent_risk_scale(), ag.get("applied_at"))
         rg = self.regime_settings()                        # v2.35：行情状态；取值无效时报错
         RG.check_params(rg, self.regime_params)            # v2.36：params 里的策略参数必须是策略声明过的
         if rg["slots"] is not None and not self.is_template and not (self.regime_slots() & set(rg["slots"].values())):
@@ -1316,9 +1320,10 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
     def risk_scale(self, now: datetime | None = None) -> tuple[float, float]:
         """（缩放系数, 当前已实现回撤 %）。弹性风险关闭时 (1.0, 0.0)。按已平仓交易的盈亏曲线计算，重启后不丢（来自数据库）。
         v2.29（审查低 2）：已平仓交易的累计盈亏与最高点按“平仓笔数”缓存，只在有新的平仓时重读；回撤用当前权益即时算出。"""
+        ag = self._agent_risk_scale()                       # v2.53：agent 按方案调低的风险系数（只能 ≤ 1）
         rs = self.scaling_settings()
         if not rs["enabled"]:
-            return 1.0, 0.0
+            return ag, 0.0
         day = (now.date() if now is not None else None) if rs["lookback_days"] else None
         key = (self._closed_trades_key(), day, json.dumps(rs, sort_keys=True, default=str))
         cache = getattr(self, "_rs_stats", None)
@@ -1334,7 +1339,18 @@ class FrameworkStrategy(SelectionMixin, IStrategy):
         if f != getattr(self, "_last_scale", 1.0):
             logger.warning("弹性风险：已实现回撤 %.2f%%（上限 %s%%），单笔与总在险风险按 %.2f 倍执行", dd, rs["max_dd_pct"], f)
             self._last_scale = f
-        return f, dd
+        return f * ag, dd
+
+    def _agent_risk_scale(self) -> float:
+        """v2.53（agent 代你交易·第一阶段）：配置 fw_agent.risk_scale（由白名单代理按你的方案清单写进叠加配置），
+        单笔与总在险风险都乘上它。只能在 (0, 1] 之间：agent 只能调低风险。没写 = 1。无效值报错（拒绝入场）。"""
+        ag = (getattr(self, "config", None) or {}).get("fw_agent") or {}
+        if not isinstance(ag, dict) or set(ag) - {"preset", "risk_scale", "verified", "applied_at"}:
+            raise ValueError("fw_agent 只能含 preset / risk_scale / verified / applied_at（由白名单代理写入）")
+        v = ag.get("risk_scale", 1.0)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < float(v) <= 1:
+            raise ValueError(f"fw_agent.risk_scale = {v!r} 无效：必须在 (0, 1] 之间（agent 只能调低风险）")
+        return float(v)
 
     def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, min_stake, max_stake,
                             leverage, entry_tag, side, **kwargs) -> float:

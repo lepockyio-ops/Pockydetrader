@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v2.42–v2.44：唤醒 Hermes 版的 S03 主 agent（只调度，任务交给角色子 agent）。安装到 /usr/local/lib/s03/s03-hermes-wake。
 
-  s03-hermes-wake <任务类型> <消息>         任务类型：s03-ops / s03-analyst / s03-review / s03-research
+  s03-hermes-wake <任务类型> <消息>         任务类型：s03-ops / s03-analyst / s03-review / s03-research / s03-trader
   s03-hermes-wake <任务类型> @<文件>        消息从文件读（告警队列用）
 
 做的事：cd 到 S03_HERMES_WORKDIR（root 拥有，内有 AGENTS.md），用你已经装好的 Hermes agent 跑一次 chat --oneshot
@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-ROLES = ("s03-ops", "s03-analyst", "s03-review", "s03-research")
+ROLES = ("s03-ops", "s03-analyst", "s03-review", "s03-research", "s03-trader")   # v2.53：s03-trader
 TOOLSETS = "terminal,file,delegation,skills,todo"
 MAX_MSG = 8000
 MAX_SEND = 3500

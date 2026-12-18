@@ -1,0 +1,22 @@
+{
+  "_说明": "agent 代你交易·第一阶段（v2.53，用户决定 2026-12-18）：agent 只能在这里列出的方案之间切换。部署后在 /etc/s03/agent-presets.json，只有你（root）能改。enabled 改为 true 才启用。每个方案的 overlay 只能写 strategy / fw_trade_direction / fw_regime / fw_router / fw_selection；风险上限、总开关、dry_run、交易对都不能写。verified 只在方案通过 research verdict 后由你改成 true。limits 是示例值（用户确认 2026-12-18）。下面的方案只是写法示例，不是建议。",
+  "enabled": false,
+  "limits": {"min_interval_h": 24, "risk_scale_min": 0.25, "resume_clear_min": 30},
+  "presets": {
+    "base": {
+      "overlay": {},
+      "verified": false,
+      "note": "回到你在 ft-config.json 里的设置（不叠加任何改动）"
+    },
+    "short-only-downtrend": {
+      "overlay": {"fw_trade_direction": "short", "fw_regime": {"gate": true, "unknown": "block"}},
+      "verified": false,
+      "note": "只做空，且只在行情状态为下跌时开仓（写法示例）"
+    },
+    "flat-in-range": {
+      "overlay": {"fw_regime": {"slots": {"up": "trend", "down": "trend", "range": null}}},
+      "verified": false,
+      "note": "震荡时不开新仓（写法示例）"
+    }
+  }
+}

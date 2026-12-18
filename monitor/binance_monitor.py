@@ -133,7 +133,13 @@ class FtClient:
         return r.json()
 
     def stopentry(self):
-        r = self.s.post(f"{self.url}/api/v1/stopentry", auth=self.auth, timeout=10)
+        return self.post("stopentry")
+
+    def post(self, path: str):
+        """v2.53：白名单代理用。只允许这几个接口（没有下单、平仓、改配置的接口）。"""
+        if path not in ("stopentry", "start", "reload_config"):
+            raise ValueError(f"不允许调用 {path}")
+        r = self.s.post(f"{self.url}/api/v1/{path}", auth=self.auth, timeout=10)
         r.raise_for_status()
         return r.json()
 

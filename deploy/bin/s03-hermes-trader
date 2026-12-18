@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""v2.53（agent 代你交易·第一阶段）：唤醒 s03-trader。安装到 /usr/local/lib/s03/s03-hermes-trader。
+
+  s03-hermes-trader daily   每日 00:20 UTC：判断是否切换方案（方案清单没启用时不唤醒）
+  s03-hermes-trader check   每小时：只有“关键告警自动暂停、等待恢复”时才唤醒，判断能否恢复（平时不消耗额度）
+
+方案清单是否启用、是否有待恢复的暂停，都向白名单代理查询（s03ft gate policy），本程序不读 /etc/s03 以外的东西、不改任何设置。
+"""
+import json
+import os
+import subprocess
+import sys
+
+WAKE = os.environ.get("S03_HERMES_WAKE", "/usr/local/lib/s03/s03-hermes-wake")
+S03FT = os.environ.get("S03FT_BIN", "/usr/local/bin/s03ft")
+
+
+def policy(run=subprocess.run) -> dict:
+    try:
+        r = run([S03FT, "gate", "policy"], capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def main(argv=None, run=subprocess.run) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] not in ("daily", "check"):
+        print(__doc__)
+        return 2
+    p = policy(run)
+    if not p.get("ok") or not p.get("enabled"):
+        print("方案切换没有启用或代理不可用：不唤醒", p.get("error", ""))
+        return 0
+    if argv[0] == "daily":
+        msg = "每日方案检查（日线收盘后）：按 roles/s03-trader.md 的“切换方案的流程”判断维持还是切换。"
+    elif p.get("auto_pause_pending"):
+        msg = f"有待恢复的关键告警自动暂停：{json.dumps(p.get('last_auto_pause'), ensure_ascii=False)}。按“恢复暂停的流程”判断能否恢复。"
+    else:
+        print("没有待恢复的自动暂停：不唤醒")
+        return 0
+    return getattr(run([WAKE, "s03-trader", msg]), "returncode", 1) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

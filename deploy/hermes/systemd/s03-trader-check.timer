@@ -1,0 +1,9 @@
+[Unit]
+Description=v2.53：每小时检查一次是否有待恢复的自动暂停（默认不启用）
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

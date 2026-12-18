@@ -12,7 +12,8 @@
        ├─ s03-ops 子 agent        每日例行、服务故障        只能跑 s03ft daily/status/doctor/metrics/svc/job/logs/gate status   不再派生
        ├─ s03-analyst 子 agent    监控告警                  只能跑 s03ft gate status / gate pause                               不再派生
        ├─ s03-research 子 agent   研究（只由 Pocky 发起）    研究副本里的 s03ft research / lab、freqtrade download-data           → 每格回测一个叶子子 agent，最多 4 个并行
-       └─ s03-review 子 agent     每周复盘                  只读 inbox、写 drafts，不执行命令                                   → 按类别派最多 4 个阅读叶子子 agent
+       ├─ s03-review 子 agent     每周复盘                  只读 inbox、写 drafts，不执行命令                                   → 按类别派最多 4 个阅读叶子子 agent
+       └─ s03-trader 子 agent     方案切换、恢复自动暂停（v2.53，方案清单启用后）  只能跑 s03ft gate policy/status/preset/resume、status、metrics   不再派生
 ```
 
 | 文件 | 安装到 | 作用 |
@@ -26,7 +27,10 @@
 | `deploy/bin/s03-hermes-alerts` + `s03-hermes-alerts.path` | `/usr/local/lib/s03/`、systemd | 监控把告警写进 `/var/lib/s03-agent-alerts`，有新文件就唤醒（任务类型 s03-analyst），每次最多 5 条 |
 | `deploy/hermes/systemd/*.service.d/hermes.conf` | systemd drop-in | 每日、每周、服务故障的唤醒改为以 agent 用户运行 `s03-hermes-wake` |
 
+| `deploy/bin/s03-hermes-trader` + `s03-wake-trader.timer` / `s03-trader-check.timer` | `/usr/local/lib/s03/`、systemd（只安装不启用） | v2.53：每日 00:20 UTC 唤醒 s03-trader 判断是否切换方案；每小时只在有待恢复的自动暂停时唤醒。方案清单没启用时都不唤醒。行情状态切换提醒也交给 s03-trader（`s03-hermes-alerts`） |
+
 规则、角色模板和技能都由 root 拥有，agent 只读，改不了自己的规则。
+代你交易·第一阶段（v2.53）的用法和规则见 README 第 10 节“agent 代你交易”。
 
 ## 落地步骤
 

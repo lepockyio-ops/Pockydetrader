@@ -85,27 +85,33 @@ def unit_state(unit: str) -> str:
     return r.stdout.strip() or "unknown"
 
 
-def gate_call(action: str, reason: str = "") -> dict:
+def gate_call(action: str, reason: str = "", body: dict | None = None) -> dict:
+    """白名单代理：status / policy（GET）；pause / preset / resume（POST，v2.53 起后两个用于 agent 代你交易·第一阶段）。"""
     if not GATE_URL.startswith(("http://127.0.0.1", "http://localhost")):
         return {"ok": False, "error": "只允许本机代理地址"}
     if dry():
-        return {"ok": True, "dry_run": True, "action": action}
+        return {"ok": True, "dry_run": True, "action": action, **(body or {})}
     try:
         token = Path(GATE_TOKEN_FILE).read_text("utf-8").strip()
     except OSError as e:
         return {"ok": False, "error": f"读取代理 token 失败：{type(e).__name__}"}
-    if action == "status":
-        req = urllib.request.Request(GATE_URL + "/status", method="GET")
+    if action in ("status", "policy"):
+        req = urllib.request.Request(GATE_URL + "/" + action, method="GET")
     else:
-        req = urllib.request.Request(GATE_URL + "/pause", method="POST",
-                                     data=json.dumps({"reason": reason[:200] or "openclaw"}, ensure_ascii=False).encode())
+        payload = {"reason": reason[:200] or "openclaw", **(body or {})}
+        req = urllib.request.Request(GATE_URL + "/" + action, method="POST",
+                                     data=json.dumps(payload, ensure_ascii=False).encode())
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             return {"ok": True, **json.loads(r.read().decode() or "{}")}
     except urllib.error.HTTPError as e:
-        return {"ok": False, "error": f"HTTP {e.code}"}
+        try:                                                     # v2.53：拒绝切换 / 恢复时代理在正文里写了原因
+            detail = json.loads(e.read().decode() or "{}")
+        except (ValueError, OSError):
+            detail = {}
+        return {"ok": False, "error": detail.get("error") or f"HTTP {e.code}"}
     except (urllib.error.URLError, OSError) as e:
         return {"ok": False, "error": f"代理不可用：{type(e).__name__}"}
 
@@ -367,12 +373,20 @@ def cmd_logs(a) -> int:
 
 
 def cmd_gate(a) -> int:
+    reason = " ".join(a.reason or [])
     if a.action == "pause":
-        reason = " ".join(a.reason or [])
         if not reason:
             return emit({"ok": False, "error": "必须写明暂停原因"}, True)
         return emit(gate_call("pause", reason), True)
-    return emit(gate_call("status"), True)
+    if a.action == "preset":                                     # v2.53：切换到方案清单里的方案（第一个词是方案名）
+        if not a.reason or len(a.reason) < 2:
+            return emit({"ok": False, "error": "用法：s03ft gate preset <方案名> [--risk 0.25–1] <理由>"}, True)
+        return emit(gate_call("preset", " ".join(a.reason[1:]), {"name": a.reason[0], "risk_scale": a.risk}), True)
+    if a.action == "resume":                                     # v2.53：只恢复关键告警自动暂停
+        if not reason:
+            return emit({"ok": False, "error": "必须写明恢复理由"}, True)
+        return emit(gate_call("resume", reason), True)
+    return emit(gate_call(a.action), True)
 
 
 def cmd_daily(a) -> int:
@@ -505,8 +519,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", choices=sorted(UNITS))
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_logs)
-    p = sub.add_parser("gate")
-    p.add_argument("action", choices=["status", "pause"])
+    p = sub.add_parser("gate", help="白名单代理：status / pause；v2.53 起 policy / preset / resume（agent 代你交易·第一阶段）")
+    p.add_argument("action", choices=["status", "pause", "policy", "preset", "resume"])
+    p.add_argument("--risk", type=float, default=1.0, help="preset：风险系数（只能调低，默认 1）")
     p.add_argument("reason", nargs="*")
     p.set_defaults(fn=cmd_gate)
     p = sub.add_parser("equity-events", help="v2.30：美股财报日历（Nasdaq 公开日历，无需 Key）")

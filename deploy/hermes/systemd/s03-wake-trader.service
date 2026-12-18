@@ -1,0 +1,13 @@
+[Unit]
+Description=v2.53：唤醒 s03-trader（方案切换 / 恢复自动暂停；方案清单没启用时不唤醒）
+
+[Service]
+Type=oneshot
+User=@AGENT_USER@
+Group=@AGENT_GROUP@
+EnvironmentFile=-/etc/s03/hermes.env
+ExecStart=/usr/local/lib/s03/s03-hermes-trader daily
+TimeoutStartSec=2100
+ProtectSystem=full
+ReadWritePaths=@AGENT_HOME@
+PrivateTmp=yes
