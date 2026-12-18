@@ -129,6 +129,8 @@ PY
   chmod 0644 "$E/ft-api.json"
 fi
 if newfile "$E/monitor.toml"; then install -m 0644 "$SRC/monitor/monitor.example.toml" "$E/monitor.toml"; fi
+# v2.53：agent 方案清单（默认 enabled false = 不启用）；只有 root 能改，交易用户和代理只读
+if newfile "$E/agent-presets.json"; then install -m 0644 "$SRC/deploy/agent/agent-presets.example.json" "$E/agent-presets.json"; fi
 if newfile "$E/ft-trader.env"; then
   APIU="s03api"; APIP="$(rand)"
   umask 077
@@ -216,6 +218,8 @@ if [[ $AGENT == openclaw ]]; then
   # 从 Hermes 版切回：移除 Hermes 的 drop-in 与告警队列单元
   fake || systemctl disable --now s03-hermes-alerts.path 2>/dev/null || true
   rm -rf "$SD/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.service"
+  fake || systemctl disable --now s03-wake-trader.timer s03-trader-check.timer 2>/dev/null || true
+  rm -f "$SD/s03-wake-trader.service" "$SD/s03-wake-trader.timer" "$SD/s03-trader-check.service" "$SD/s03-trader-check.timer"
   for u in s03-wake-daily.service s03-wake-weekly.service s03-notify-ops@.service s03-ft-monitor.service; do rm -f "$SD/$u.d/hermes.conf"; done
 else
   say "6/8 Hermes：在你已经装好的 Hermes agent（账号 $OC_USER）上配置，主 agent 调度 + 角色子 agent（v2.44）"
@@ -240,7 +244,7 @@ else
     echo "      要用你现有的 agent，把这一行改成 S03_HERMES_PROFILE= （留空）。"
   fi
   chmod 0644 "$E/hermes.env"                          # 不含密钥；唤醒单元以 agent 用户读入
-  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
+  for b in s03-hermes-wake s03-hermes-alerts s03-hermes-check s03-hermes-trader; do install -D -m 0755 "$SRC/deploy/bin/$b" "$R/usr/local/lib/s03/$b"; done
   # 告警队列：监控（s03trader）写，agent 只读
   install -d -m 2750 "$R/var/lib/s03-agent-alerts"; own "s03trader:$OC_GROUP" "$R/var/lib/s03-agent-alerts"
   OC_HOME_REAL="${OC_HOME#"$R"}"
@@ -250,6 +254,10 @@ else
   done
   sub "$H/systemd/s03-hermes-alerts.path" "$SD/s03-hermes-alerts.path"
   sub "$H/systemd/s03-hermes-alerts.service" "$SD/s03-hermes-alerts.service"
+  # v2.53：s03-trader 的唤醒（方案切换、恢复自动暂停）。只安装不启用：方案清单 enabled 之后由你 systemctl enable --now
+  sub "$H/systemd/s03-wake-trader.service" "$SD/s03-wake-trader.service"
+  sub "$H/systemd/s03-trader-check.service" "$SD/s03-trader-check.service"
+  install -m 0644 "$H/systemd/s03-wake-trader.timer" "$H/systemd/s03-trader-check.timer" "$SD/"
   fake || systemctl daemon-reload
 fi
 

@@ -18,6 +18,26 @@ def pending(spool: Path, last: str) -> list[Path]:
     return sorted(p for p in spool.glob("*.md") if p.name > last)
 
 
+def role_for(p: Path, trader: bool) -> str:
+    """v2.53：方案切换启用时，行情状态切换提醒交给 s03-trader（判断要不要换方案），其他告警仍交给 s03-analyst。"""
+    if trader:
+        try:
+            if '"rule": "regime_change"' in p.read_text("utf-8", errors="replace"):
+                return "s03-trader"
+        except OSError:
+            pass
+    return "s03-analyst"
+
+
+def trader_enabled(env: dict) -> bool:
+    """方案清单存在且 enabled 为 true（清单不含密钥，0644）。"""
+    import json
+    try:
+        return bool(json.loads(Path(env.get("S03_AGENT_PRESETS", "/etc/s03/agent-presets.json")).read_text("utf-8")).get("enabled"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def main(env=None, run=subprocess.run) -> int:
     env = dict(os.environ if env is None else env)
     spool = Path(env.get("S03_AGENT_SPOOL", "/var/lib/s03-agent-alerts"))
@@ -25,8 +45,9 @@ def main(env=None, run=subprocess.run) -> int:
     state.parent.mkdir(parents=True, exist_ok=True)
     last = state.read_text("utf-8").strip() if state.exists() else ""
     todo = pending(spool, last) if spool.is_dir() else []
+    trader = trader_enabled(env)
     for p in todo[:MAX_PER_RUN]:
-        r = run([WAKE, "s03-analyst", f"@{p}"], env=env)
+        r = run([WAKE, role_for(p, trader), f"@{p}"], env=env)
         state.write_text(p.name, "utf-8")             # 失败也前进：同一条告警不重复唤醒（结果写进 journal）
         print(p.name, getattr(r, "returncode", None))
     if len(todo) > MAX_PER_RUN:

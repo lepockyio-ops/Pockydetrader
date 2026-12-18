@@ -1,7 +1,7 @@
 """freqtrade 版监控入口。
 
   python monitor/run_monitor.py alerts [-c monitor/monitor.toml]   # 行情监控与告警（不需要交易所密钥）
-  python monitor/run_monitor.py gate   [-c monitor/monitor.toml]   # OpenClaw 白名单代理：GET /status、POST /pause
+  python monitor/run_monitor.py gate   [-c monitor/monitor.toml]   # 白名单代理：GET /status、POST /pause；v2.53 起 /policy、/preset、/resume
 
 环境变量：
   FT_API_USER / FT_API_PASS      freqtrade api_server 的账号（只给本监控进程，绝不给 OpenClaw）
@@ -53,7 +53,9 @@ def main() -> None:
             ft.stopentry()                       # freqtrade 自带：只停新开仓，持仓与止损照常管理
             j.write("gate_pause", reason=reason)
 
-        serve(lambda: gate_status(ft, j), pause, log=lambda d: None)
+        from agent_policy import PolicyService           # v2.53：方案切换与恢复（方案清单不存在时接口返回“没有启用”）
+
+        serve(lambda: gate_status(ft, j), pause, log=lambda d: None, policy=PolicyService(ft, j))
 
 
 if __name__ == "__main__":

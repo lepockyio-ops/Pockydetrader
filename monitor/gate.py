@@ -3,7 +3,11 @@
   GET  /status   只读摘要：模式、持仓（标的、入场价、止损价、剩余比例）、暂停/熔断状态、最近告警
   POST /pause    暂停新开仓（写 PAUSE_ENTRY 标记）；不撤止损、不平仓
 
-没有恢复、下单、平仓、改参数、熔断的接口：恢复只能由你在服务器上运行 run.py resume。
+v2.53（agent 代你交易·第一阶段，用户决定 2026-12-18）：另有三个接口，只在方案清单启用时可用（monitor/agent_policy.py）：
+  GET  /policy   方案清单、当前方案、上次切换 / 恢复时间、“别动”标记
+  POST /preset   {"name", "risk_scale", "reason"}：切换到你写好的方案（风险只能调低，间隔、空仓换策略等规则见 agent_policy）
+  POST /resume   {"reason"}：只恢复监控“关键告警自动暂停”，原因消失足够久之后
+仍然没有下单、平仓、改风险上限、总开关的接口。
 认证：Authorization: Bearer <OPENCLAW_GATE_TOKEN>（与 OpenClaw hooks token 不同，各自专用）。
 摘要里不含账户地址、余额、API 钱包信息。
 """
@@ -17,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 GATE_TOKEN_ENV = "OPENCLAW_GATE_TOKEN"
 
 
-def make_handler(status_fn, pause_fn, token: str, log=print):
+def make_handler(status_fn, pause_fn, token: str, log=print, policy=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "s03-gate"
 
@@ -41,20 +45,38 @@ def make_handler(status_fn, pause_fn, token: str, log=print):
                 return
             if self.path == "/status":
                 self._send(200, status_fn())
+            elif self.path == "/policy" and policy is not None:
+                self._send(200, policy.status())
             else:
                 self._send(404, {"error": "not allowed"})
+
+        def _body(self) -> dict:
+            n = min(int(self.headers.get("Content-Length") or 0), 4096)
+            try:
+                b = json.loads(self.rfile.read(n) or b"{}")
+                return b if isinstance(b, dict) else {}
+            except (ValueError, AttributeError):
+                return {}
 
         def do_POST(self):
             if not self._auth():
                 return
+            if policy is not None and self.path in ("/preset", "/resume"):
+                b = self._body()
+                reason = str(b.get("reason", ""))[:300]
+                if not reason:
+                    self._send(400, {"ok": False, "error": "必须写明理由"})
+                    return
+                if self.path == "/preset":
+                    res = policy.apply(str(b.get("name", ""))[:40], b.get("risk_scale", 1.0), reason)
+                else:
+                    res = policy.resume(reason)
+                self._send(200 if res.get("ok") else 409, res)
+                return
             if self.path != "/pause":
                 self._send(404, {"error": "not allowed"})
                 return
-            n = min(int(self.headers.get("Content-Length") or 0), 4096)
-            try:
-                reason = str(json.loads(self.rfile.read(n) or b"{}").get("reason", ""))[:300]
-            except (ValueError, AttributeError):
-                reason = ""
+            reason = str(self._body().get("reason", ""))[:300]
             pause_fn(reason or "openclaw")
             log({"kind": "gate_pause", "reason": reason})
             self._send(200, {"paused": True, "note": "只停新开仓；恢复需人工在服务器执行 resume"})
@@ -70,9 +92,9 @@ def make_handler(status_fn, pause_fn, token: str, log=print):
     return Handler
 
 
-def serve(status_fn, pause_fn, port: int = 8765, log=print) -> None:
+def serve(status_fn, pause_fn, port: int = 8765, log=print, policy=None) -> None:
     token = os.environ.get(GATE_TOKEN_ENV)
     if not token or len(token) < 24:
         raise RuntimeError(f"请设置足够长的环境变量 {GATE_TOKEN_ENV}（≥ 24 字符）")
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(status_fn, pause_fn, token, log))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(status_fn, pause_fn, token, log, policy))
     httpd.serve_forever()
